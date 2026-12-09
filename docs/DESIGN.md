@@ -169,7 +169,7 @@
 ### 3.10 受信系の構成(ブラウザ側)
 
 - **AnalyserNode では復調できません**。振幅スペクトルしか返さず、位相が取れないためです。
-  - 生のサンプルは AudioWorklet(Blob URL で読み込み)で 2048 サンプルずつメインスレッドへ送ります。
+  - 生のサンプルは AudioWorklet(data: URL で読み込み。5.7)で 2048 サンプルずつメインスレッドへ送ります。
     復調は自前の FFT で行います。
   - AudioWorklet が使えない環境向けに、ScriptProcessor の代替経路があります。
   - AnalyserNode はスペクトル表示とウォーターフォール、信号強度メーターにだけ使います。
@@ -634,6 +634,24 @@ DBPSK の堅牢モードのほうが DQPSK の標準モードより成功率が�
   (ブラウザ試験で「1.2 | P | P | 2.3…」と確認要求が2回入った)。すでに知らされた番の中のフレームなら、終わりを延ばさないようにしました。
 - **シンボル長をまたいだ SNR の流用**: 通信路の状態を1つだけ覚えていたため、長シンボルで測った 13.5dB を短シンボルのメッセージに使って高速で始め、
   最初の番(8パケット)が全部失われました(同じ擬似音響経路で短シンボルの実効SNR は 9.5dB)。シンボル長ごとに覚えるようにしました。
+
+### 5.7 file:// で開くと AudioWorklet が使われない
+
+- ページを `file://` で開くとオリジンが `null` になり、blob: URL(`blob:null/…`)で渡したワークレットのモジュールを
+  Chromium が「a dependency or cross-origin script failed to load」として読み込みませんでした。
+  読み込みに失敗すると ScriptProcessor の代替経路(3.10)に切り替わるので受信はできますが、
+  取り込みが非推奨の ScriptProcessor で動いていました(マイク欄の「取込:」が ScriptProcessor になる)。
+  Chromium では `file://` も安全なコンテキスト(`isSecureContext` が true)なので、マイク自体は使えます。
+- ワークレットのソースを data: URL(`'data:text/javascript;charset=utf-8,' + encodeURIComponent(WORKLET_SRC)`)で読み込むように変えました。
+  data: URL はページのオリジンによらず読み込めるので、`file://`・`http://localhost`・HTTPS のどれでも AudioWorklet で取り込みます。
+  ページの中の文字列を読み込むだけなので、外部への通信は増えません。読み込みに失敗したときは、以前と同じく ScriptProcessor に切り替わります。
+- ヘッドレス Chromium での確認:
+  - `file://` で開いたページで、blob: URL は上のエラーで拒否され、data: URL は読み込めた。取込は AudioWorklet になった
+  - `E2E_URL=file://…` で `digital` 18/18、`long` 6/6、`acoustic 0.05 0.005` 18/18、`duplex` 4/4、`guard`・`abort` 合格
+    (`duplex` の相手局 B はページが登録したワークレットを使う。修正前の版を `file://` で開くと、
+    「The node name 'modem-capture' is not defined」で B を作れずに失敗した)
+  - `http://localhost` でも `digital` 18/18、`duplex` 4/4
+  - `addModule` をわざと失敗させると ScriptProcessor に切り替わり、デジタルループバックで受信できた(`file://`・`http://localhost` とも)
 
 ## 6. 既知の制約
 

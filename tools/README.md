@@ -131,6 +131,7 @@ node tools/e2e.js duplex                      # 双方向: ページ内の仮想
 node tools/e2e.js duplex 0.05 0.005           # 同、両方向に擬似音響経路を通す(帯域内 SNR 約15dB)
 node tools/e2e.js digital out.png             # 最後の引数が *.png なら、終了時の画面を保存
 E2E_URL=http://localhost:8000/ultrasonic-text.html node tools/e2e.js digital
+E2E_URL=file://$PWD/ultrasonic-text.html node tools/e2e.js digital     # HTTP サーバなしで、ファイルを直接開いて試す
 ```
 
 | シナリオ | 内容 | 合格条件 |
