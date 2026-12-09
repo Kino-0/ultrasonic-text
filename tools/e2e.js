@@ -1,20 +1,27 @@
 // ヘッドレスChromiumで、シンボル長×モードの全組み合わせを送受信して検証する
 //   node tools/e2e.js digital                  デジタルループバック
 //   node tools/e2e.js acoustic [atten] [noise]   擬似音響チャネル(遅延+高域減衰+残響+雑音)
+//   node tools/e2e.js long                     デジタルループバックで長文(約1.8KB = 8パケット)
+//   node tools/e2e.js long-acoustic [atten] [noise]   擬似音響チャネルで長文
 //   node tools/e2e.js guard                    自己受信OFFで自分の送信を無視するか
-//   node tools/e2e.js abort                    送信中止
+//   node tools/e2e.js abort                    送信中止(残りのパケットが再生されないこと)
 //   最後の引数を *.png にすると、終了時の画面を保存する
 // 事前にリポジトリ直下で HTTP サーバを起動しておく(例: python3 -m http.server 8765)。
 // URL は環境変数 E2E_URL で変更できる。
 const { chromium } = require('playwright');
 const URL = process.env.E2E_URL || 'http://localhost:8765/ultrasonic-text.html';
 const scenario = process.argv[2] || 'digital';
+// 音の経路: digital(デジタルループバック)か acoustic(擬似音響経路)。long / long-acoustic は長文を送る
+const channel = scenario === 'long' ? 'digital' : scenario === 'long-acoustic' ? 'acoustic' : scenario;
 
-const TEXTS = [
-  'こんにちは、超音波通信のテストです。Hello!',
-  'A',
-  '日本語テキスト🎵 123 — 句読点、「かぎ括弧」も。',
-];
+const TEXTS = scenario.startsWith('long')
+  // 行番号入りにして、パケットの順番の取り違えも本文の不一致で分かるようにする
+  ? [Array.from({ length: 30 }, (_, i) => `${i + 1}行目: 超音波パケット通信の試験です。ABC`).join('\n')]
+  : [
+    'こんにちは、超音波通信のテストです。Hello!',
+    'A',
+    '日本語テキスト🎵 123 — 句読点、「かぎ括弧」も。',
+  ];
 
 (async () => {
   const browser = await chromium.launch({
@@ -36,7 +43,7 @@ const TEXTS = [
   });
   const logCount = () => page.evaluate(() => document.querySelectorAll('#log li').length);
 
-  if (scenario === 'digital' || scenario === 'guard' || scenario === 'abort') {
+  if (channel === 'digital' || channel === 'guard' || channel === 'abort') {
     if (scenario !== 'guard') await page.check('#digiLoop');
   } else {
     await page.click('#rxBtn'); await page.waitForTimeout(300); await page.click('#rxBtn');
@@ -61,7 +68,13 @@ const TEXTS = [
   await page.click('#rxBtn');
   await page.waitForTimeout(500);
   // Chromium のダミーマイクは周期的にビープ(矩形波)を出し、その倍音が18〜20kHz帯に入るため切り離す
-  if (scenario === 'acoustic' && !process.env.KEEP_MIC) await page.evaluate(() => { if (S.micSrc) S.micSrc.disconnect(); });
+  if (channel === 'acoustic' && !process.env.KEEP_MIC) await page.evaluate(() => { if (S.micSrc) S.micSrc.disconnect(); });
+  // 受信器のイベントを記録する(abort で、中止後に同期が増えないことを確かめる)
+  await page.evaluate(() => {
+    const orig = receiver.onEvent;
+    window.__ev = [];
+    receiver.onEvent = ev => { if (ev.type !== 'rho' && ev.type !== 'progress') window.__ev.push(ev.type); orig(ev); };
+  });
 
   if (scenario === 'guard') {
     // 自己受信OFF + デジタルループバックON → 何も受信しないこと
@@ -76,15 +89,17 @@ const TEXTS = [
     const l = await lastLog();
     console.log(n1 === n0 + 1 && l.cls.includes('tx') ? 'PASS guard (自己受信を無視)' : `FAIL guard ${JSON.stringify(l)}`);
   } else if (scenario === 'abort') {
+    // 堅牢・長シンボルで 900 バイト = 4 パケット(約12秒)。1パケット目の途中で中止する
     await pick('prof', 0); await pick('mode', 0);
     await page.fill('#txText', 'あ'.repeat(300));
     await page.click('#sendBtn');
     await page.waitForTimeout(1500);
     await page.click('#sendBtn');                // 送信中止
-    await page.waitForTimeout(3000);
-    const st = await page.evaluate(() => ({ sending: !!S.sending, rx: receiver.state, btn: els.sendBtn.textContent }));
-    const items = await page.evaluate(() => [...document.querySelectorAll('#log li')].slice(0, 3).map(li => li.className + ':' + li.querySelector('.msg').textContent.slice(0, 20)));
-    console.log(!st.sending && st.btn === '送信' ? 'PASS abort' : 'FAIL abort', JSON.stringify(st), JSON.stringify(items));
+    await page.waitForTimeout(11000);            // 残りの3パケットが鳴っていれば同期が増え、最後に「パケット欠落」が出る
+    const st = await page.evaluate(() => ({ sending: !!S.sending, rx: receiver.state, btn: els.sendBtn.textContent,
+      syncs: window.__ev.filter(t => t === 'sync').length, events: window.__ev.join(',') }));
+    const items = await page.evaluate(() => [...document.querySelectorAll('#log li')].slice(0, 3).map(li => li.className + ':' + li.querySelector('.msg').textContent.slice(0, 20) + ' ' + (li.querySelector('.meta')?.textContent || '').slice(0, 40)));
+    console.log(!st.sending && st.btn === '送信' && st.syncs === 1 ? 'PASS abort' : 'FAIL abort', JSON.stringify(st), JSON.stringify(items));
   } else {
     let ok = 0, n = 0;
     for (let prof = 0; prof < 2; prof++) {
@@ -104,7 +119,7 @@ const TEXTS = [
           const l = await lastLog();
           const pass = l.cls.includes('rx') && l.msg === t;
           if (pass) ok++;
-          console.log(pass ? 'PASS' : 'FAIL', `prof${prof} mode${mode}`, `[${info}]`, `tx ${(tEnd - t0)}ms 遅延${lat}ms`, pass ? '' : JSON.stringify(l.msg), '|', l.meta);
+          console.log(pass ? 'PASS' : 'FAIL', `prof${prof} mode${mode}`, `[${info}]`, `tx ${(tEnd - t0)}ms 遅延${lat}ms`, pass ? '' : JSON.stringify(l.msg.slice(0, 80)), '|', l.meta);
         }
       }
     }

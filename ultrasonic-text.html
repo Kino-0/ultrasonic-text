@@ -138,7 +138,7 @@
 
 <header>
   <h1>超音波テキスト通信 <span style="font-size:14px;color:var(--accent)">高速版 OFDM</span></h1>
-  <p class="sub">18.05〜19.92kHz帯 OFDM(160 / 80サブキャリア)・DBPSK/DQPSK・畳み込み符号 / 750〜2250 bps / UTF-8(日本語対応)/ 送受信同一ページ</p>
+  <p class="sub">18.05〜19.92kHz帯 OFDM(160 / 80サブキャリア)・DBPSK/DQPSK・畳み込み符号 / 750〜2250 bps / UTF-8(日本語対応)/ 長さ無制限(パケット分割・CRC-32)/ 送受信同一ページ</p>
 </header>
 
 <!-- HTTPS / localhost 前提の注意(JSで安全なコンテキストかどうかを判定して色を変える) -->
@@ -153,7 +153,7 @@
   <div class="col">
     <section class="card">
       <h2>送信 <span class="hint">Ctrl+Enter でも送信</span></h2>
-      <textarea id="txText" placeholder="送信するテキストを入力(最大1023バイト)">こんにちは、超音波通信のテストです。OFDM高速版で送信しています。Hello, ultrasonic world!</textarea>
+      <textarea id="txText" placeholder="送信するテキストを入力(長さの上限なし。231バイトずつのパケットに分けて送ります)">こんにちは、超音波通信のテストです。OFDM高速版で送信しています。Hello, ultrasonic world!</textarea>
       <div class="row" style="justify-content: space-between; margin-top: 8px;">
         <span id="txInfo" class="small mono"></span>
         <button id="sendBtn">送信</button>
@@ -248,7 +248,8 @@
         <li><b>内部テスト:</b>「デジタルループバック」ON →「受信開始」→ シンボル長×モードの各組み合わせで「送信」。ログに同じ文字が出ればモデムは正常。</li>
         <li><b>1台の音響テスト:</b>デジタルループバックOFF・「自分の送信音も受信する」ON で送信。コンスタレーションが4点(堅牢は2点)にまとまり、サブキャリアSNRが概ね 10dB 以上なら良好。</li>
         <li><b>2台テスト:</b>両方でページを開き、受信側は「受信開始」。送信側は「自分の送信音も受信する」OFF。30cm〜1mでスピーカーをマイクに向け、「標準」から試す。</li>
-        <li><b>エラー確認:</b>送信中にマイクを指でふさぐと「受信エラー」が表示されます。</li>
+        <li><b>長文の確認:</b>1000バイトを超える文を送ると、複数のパケットに分けて送られ、受信側に1つのメッセージとして表示されます。</li>
+        <li><b>エラー確認:</b>送信中にマイクを指でふさぐと「受信エラー」が表示されます(そのパケットの CRC-16不一致。複数パケットのメッセージなら、続けてパケット欠落も)。</li>
       </ol>
       <h3>方式</h3>
       <table>
@@ -262,9 +263,12 @@
         <tr><td>長シンボル</td><td>4096 / 1024</td><td>106.7 ms</td><td>11.72Hz間隔×160本</td><td>約±250 ppm</td><td>18→20kHz(上昇)</td></tr>
         <tr><td>短シンボル</td><td>2048 / 512</td><td>53.3 ms</td><td>23.44Hz間隔×80本</td><td>約±490 ppm</td><td>20→18kHz(下降)</td></tr>
       </table>
-      <p class="small" style="margin-top:6px">フレーム: 同期チャープ(85ms)→ 無音10.7ms → 基準シンボル×2 → ヘッダ1シンボル(モード・長さ・CRC-8)→ 本文+CRC-16。
+      <p class="small" style="margin-top:6px">フレーム: 同期チャープ(85ms)→ 無音10.7ms → 基準シンボル×2 → ヘッダ1シンボル(モード・長さ・バージョン・CRC-8)→ 本文+CRC-16。
         差動変調(前シンボルとの位相差)なので伝送路推定は不要。受信側はチャープの向きでシンボル長を、ヘッダでモードを判別し、
         基準シンボル対からクロック差(ppm)を推定して再標本化・追従します。本文はフレーム全体でインタリーブし、軟判定ビタビで復号します。</p>
+      <p class="small">パケット(バージョン1): メッセージに CRC-32 を付けて 231 バイトずつに分け、それぞれに ID・通し番号・総数(各16bit)を付けて
+        1パケット = 1フレームで送ります(パケット間は無音 50ms)。受信側は ID ごとに通し番号順に並べ、全部そろったら CRC-32 を照合します。
+        欠けたパケットがあると「パケット欠落」として受信エラーになります。旧形式(バージョン0、1フレーム最大1023バイト)のフレームも受信できます。</p>
     </section>
   </div>
 </main>
@@ -282,7 +286,16 @@ const Modem = (() => {
   const TAPER = 256;                // チャープ両端のテーパ
   const GAP = 512;                  // チャープ後の無音(残響待ち)
   const NREF = 2;                   // 基準シンボル数(同一内容を2回)
-  const MAX_LEN = 1023;             // 本文最大バイト数(ヘッダの長さフィールド10bit)
+  const MAX_LEN = 1023;             // 1フレームの本文最大バイト数(ヘッダの長さフィールド10bit)
+  /* フレーム形式のバージョン(ヘッダの予約4bitに入れる)
+       0 … 旧形式。1フレーム = 1メッセージ(本文 = テキストそのもの、CRC-16 のみ)。受信だけ対応
+       1 … パケット形式。本文の先頭にパケットヘッダ(ID・通し番号・総数)を置き、メッセージ全体に CRC-32 を付ける */
+  const VERSION = 1;
+  const PKT_HDR = 6;                // パケットヘッダ: ID 16bit + 通し番号 16bit + 総数 16bit(ビッグエンディアン)
+  const PKT_DATA = 231;             // 1パケットのデータ最大バイト数。ヘッダ込み 237B は全モード・全シンボル長でシンボル境界ちょうど
+  const MAX_PKTS = 0xffff;          // 総数フィールド 16bit
+  const MAX_MSG = MAX_PKTS * PKT_DATA - 4;   // メッセージ最大バイト数(約15MB。CRC-32 の4バイトを除く)
+  const PKT_GAP = 2400;             // パケット間の無音(50ms)。受信側が次のチャープを探し始める余裕
   const CHIRP_AMP = 0.6, OFDM_RMS = 0.28, CLIP = 2.6;   // 送信レベル, PAPR抑制のクリップ比
   const DM = 8192, DH = DM - L;     // 検出用 overlap-save ブロック(FFT長 / 1ブロックで進む量)
   const PEAK_WIN = 1024;            // しきい値超え後、最大ピークを探す範囲
@@ -343,10 +356,21 @@ const Modem = (() => {
     for (const b of bytes) { c ^= b; for (let i = 0; i < 8; i++) c = (c & 0x80) ? ((c << 1) ^ 0x07) & 0xff : (c << 1) & 0xff; }
     return c;
   }
-  function crc16(bytes) {            // CRC-16/CCITT (poly 0x1021, init 0xFFFF) … 本文用
+  function crc16(bytes) {            // CRC-16/CCITT (poly 0x1021, init 0xFFFF) … フレームの本文用
     let c = 0xffff;
     for (const b of bytes) { c ^= b << 8; for (let i = 0; i < 8; i++) c = (c & 0x8000) ? ((c << 1) ^ 0x1021) & 0xffff : (c << 1) & 0xffff; }
     return c;
+  }
+  const CRC32_TAB = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    CRC32_TAB[n] = c >>> 0;
+  }
+  function crc32(bytes) {            // CRC-32 (IEEE 802.3 / zip と同じ。"123456789" → 0xCBF43926) … メッセージ全体用
+    let c = 0xffffffff;
+    for (const b of bytes) c = CRC32_TAB[(c ^ b) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
   }
   function putBits(bytes, out, off) {               // バイト列 → ビット列(MSB先頭)
     for (const b of bytes) for (let k = 7; k >= 0; k--) out[off++] = (b >> k) & 1;
@@ -526,9 +550,10 @@ const Modem = (() => {
     }
     return re;
   }
-  function headerBits(P, modeIdx, len) {             // ヘッダ: モード2bit + 長さ10bit + 予約4bit + CRC-8
+  /* ヘッダ: モード2bit + 長さ10bit + バージョン4bit(旧・予約。旧形式は0)+ CRC-8 */
+  function headerBits(P, modeIdx, len, ver) {
     const b0 = ((modeIdx & 3) << 6) | ((len >> 4) & 0x3f);
-    const b1 = (len & 0x0f) << 4;
+    const b1 = ((len & 0x0f) << 4) | (ver & 0x0f);
     const bits = new Uint8Array(P.NHDR * P.NSC / 2);  // 残りは0(テール)
     putBits([b0, b1, crc8([b0, b1])], bits, 0);
     return bits;
@@ -541,12 +566,48 @@ const Modem = (() => {
     return L + GAP + (NREF + P.NHDR + payloadSymbols(P, len, modeIdx)) * P.NS + P.W;
   }
 
-  /** テキストのバイト列 → 送信波形(Float32Array, 48kHz) */
-  function buildFrame(bytes, modeIdx, profIdx) {
+  /* ---------------- パケット(バージョン1) ----------------
+     メッセージ M に CRC-32(M) の4バイトを付けたバイト列を PKT_DATA バイトずつに分け、
+     それぞれの先頭にパケットヘッダを付けて1フレームずつ送る。
+       パケット = ID(2) + 通し番号(2, 0始まり) + 総数(2) + データ(1〜PKT_DATA)
+     パケットヘッダはフレームの CRC-16 で守られる。受信側は通し番号順に並べてから CRC-32 を照合する。 */
+  const messagePackets = len => Math.ceil((len + 4) / PKT_DATA);
+  function packetize(msg, id) {
+    const len = msg.length;
+    if (len < 1 || len > MAX_MSG) throw new Error('length');
+    const stream = new Uint8Array(len + 4), c = crc32(msg);
+    stream.set(msg);
+    stream[len] = c >>> 24; stream[len + 1] = (c >>> 16) & 0xff; stream[len + 2] = (c >>> 8) & 0xff; stream[len + 3] = c & 0xff;
+    const total = messagePackets(len);
+    return Array.from({ length: total }, (_, seq) => {
+      const data = stream.subarray(seq * PKT_DATA, (seq + 1) * PKT_DATA);
+      const p = new Uint8Array(PKT_HDR + data.length);
+      p[0] = (id >> 8) & 0xff; p[1] = id & 0xff;
+      p[2] = seq >> 8; p[3] = seq & 0xff;
+      p[4] = total >> 8; p[5] = total & 0xff;
+      p.set(data, PKT_HDR);
+      return p;
+    });
+  }
+  /** フレームの本文 → パケット。形が不正なら null */
+  function parsePacket(b) {
+    if (b.length <= PKT_HDR) return null;
+    const id = (b[0] << 8) | b[1], seq = (b[2] << 8) | b[3], total = (b[4] << 8) | b[5];
+    if (total < 1 || seq >= total) return null;
+    return { id, seq, total, data: b.slice(PKT_HDR) };
+  }
+  /** メッセージ len バイトを送るのにかかるサンプル数(パケット間の無音を含む) */
+  function messageSamples(len, modeIdx, profIdx) {
+    const n = messagePackets(len), last = len + 4 - (n - 1) * PKT_DATA;
+    return (n - 1) * (frameSamples(PKT_HDR + PKT_DATA, modeIdx, profIdx) + PKT_GAP) + frameSamples(PKT_HDR + last, modeIdx, profIdx);
+  }
+
+  /** フレームの本文(バージョン1ならパケット)→ 送信波形(Float32Array, 48kHz) */
+  function buildFrame(bytes, modeIdx, profIdx, ver = VERSION) {
     const P = PROFILES[profIdx], mode = MODES[modeIdx], len = bytes.length, NSC = P.NSC;
     if (len < 1 || len > MAX_LEN) throw new Error('length');
     // ヘッダ: r=1/2 → DBPSK
-    const hdrCoded = convEncode(headerBits(P, modeIdx, len));
+    const hdrCoded = convEncode(headerBits(P, modeIdx, len, ver));
     // 本文 + CRC-16 + 0詰め(末尾6bit以上の0がテール)
     const S = payloadSymbols(P, len, modeIdx);
     const info = new Uint8Array(S * P.info(mode));
@@ -634,16 +695,75 @@ const Modem = (() => {
     return out;
   }
 
+  /* ---------------- 受信: メッセージの組み立て ----------------
+     バージョン1のフレーム(パケット)を ID ごとに集め、総数がそろったら CRC-32 を照合して 'message' を通知する。
+     送信側は1つのメッセージのパケットを通し番号順に続けて送るので、組み立て中のメッセージは常に1つとする。
+     欠落('incomplete')と判定するのは次のとき:
+       - 最後のパケット(通し番号 = 総数−1)が届いた時点で、まだ欠けがある
+       - ID か総数が違うパケット(= 次のメッセージ)が届いた
+       - 最後に届いたパケットの終わりから wait サンプル経っても、次が届かない
+     判定を出したメッセージの残りのパケットは、しばらく(wait の2倍)黙って捨てる。 */
+  class Assembler {
+    constructor(emit) { this.emit = emit; this.cur = null; }
+    reset() { this.cur = null; }
+
+    /** p: parsePacket の結果, start/end: フレームの先頭・末尾(受信サンプル位置), st: そのフレームの受信品質 */
+    add(p, start, end, wait, st) {
+      let c = this.cur;
+      if (c && (c.id !== p.id || c.total !== p.total)) {
+        if (!c.closed) this.fail(c, '次のメッセージが始まった');
+        c = null;
+      }
+      if (!c) c = this.cur = { id: p.id, total: p.total, parts: new Array(p.total), got: 0, first: start, last: end, wait, closed: false };
+      c.last = end; c.wait = wait;
+      if (c.closed) return;
+      const dup = !!c.parts[p.seq];
+      if (!dup) { c.parts[p.seq] = p.data; c.got++; }
+      this.emit({ type: 'packet', id: c.id, seq: p.seq, total: c.total, got: c.got, dup });
+      if (c.got === c.total) this.finish(c, st);
+      else if (p.seq === c.total - 1) this.fail(c, '最後のパケットまでに欠けがある');
+    }
+    /** 受信サンプル位置 pos まで進んだときの時間切れ判定 */
+    tick(pos) {
+      const c = this.cur;
+      if (!c) return;
+      if (!c.closed && pos > c.last + c.wait) this.fail(c, '時間切れ');
+      else if (c.closed && pos > c.last + 2 * c.wait) this.cur = null;
+    }
+    finish(c, st) {
+      c.closed = true;
+      let n = 0;
+      for (const d of c.parts) n += d.length;
+      const stream = new Uint8Array(n);
+      n = 0;
+      for (const d of c.parts) { stream.set(d, n); n += d.length; }
+      const len = stream.length - 4, bytes = stream.slice(0, Math.max(len, 0));
+      const crcRx = len >= 0 ? ((stream[len] << 24) | (stream[len + 1] << 16) | (stream[len + 2] << 8) | stream[len + 3]) >>> 0 : -1;
+      const crcCalc = crc32(bytes);
+      this.emit({ ...st, type: 'message', ok: len >= 1 && crcRx === crcCalc, ver: 1, id: c.id, total: c.total,
+        bytes, len: bytes.length, crcRx, crcCalc, dur: (c.last - c.first) / FS });
+    }
+    fail(c, reason) {
+      c.closed = true;
+      const missing = [];
+      for (let s = 0; s < c.total; s++) if (!c.parts[s]) missing.push(s);
+      this.emit({ type: 'incomplete', id: c.id, total: c.total, got: c.got, missing, reason });
+    }
+  }
+
   /* ---------------- 受信: ストリーミング復調器 ----------------
      push() で生サンプルを流し込むと、
        1) 上昇/下降チャープの整合フィルタ(FFT overlap-save)で同期とプロファイルを検出
        2) 以降のOFDMシンボルを到着順に「クロック差を打ち消すリサンプリング → FFT → 差動検波」
           し、共通位相回転からクロック差(ドップラー)を追従
-       3) ヘッダ・本文をビタビ復号して CRC を検証
+       3) ヘッダ・本文をビタビ復号して CRC-16 を検証(フレームごとに 'frame')
+       4) バージョン1ならパケットを Assembler に渡して組み立て、CRC-32 を検証('message' / 'incomplete')
+          旧形式(バージョン0)のフレームは、それだけで1つの 'message' になる
      結果は onEvent コールバックで通知する。 */
   class Receiver {
     constructor(onEvent) {
       this.onEvent = onEvent || (() => {});
+      this.asm = new Assembler(ev => this.onEvent(ev));
       this.threshold = 0.45;
       this.isGuarded = null;                    // (frameNo) => true なら検出を無視(自己受信抑制用)
       this.ring = new Float32Array(RB);
@@ -658,6 +778,7 @@ const Modem = (() => {
     reset() {
       this.wpos = 0; this.frame0 = null; this.detB = 0;
       this.state = 'search'; this.cand = null; this.fr = null;
+      this.asm.reset();
     }
     frameOf(idx) { return this.frame0 === null ? idx : this.frame0 + idx; }
 
@@ -673,6 +794,7 @@ const Modem = (() => {
         } else if (this.processSymbol()) continue;
         break;
       }
+      this.asm.tick(this.wpos);
     }
 
     /* --- 1) 同期検出: 正規化相関 ρ = |Σ x·c*| / √(帯域内エネルギー × テンプレートエネルギー) --- */
@@ -726,7 +848,7 @@ const Modem = (() => {
         eps: 0, r: 1,                  // 推定クロック差 ε と読み取り速度 r = 1 + ε
         cpe: 0,                        // 1シンボルあたりの共通位相回転(残差)
         ypr: null, ypi: null, sig2: null, snrSc: null, sigP: 0, noiseP: 0,
-        hdrZ: new Float64Array(2 * P.NHDR * P.NSC), payZ: null, mode: -1, len: 0, S: 0,
+        hdrZ: new Float64Array(2 * P.NHDR * P.NSC), payZ: null, mode: -1, len: 0, ver: -1, S: 0,
         pts: [], merE: 0, merN: 0,
       };
       this.onEvent({ type: 'sync', rho: c.bestRho, prof: c.prof });
@@ -861,15 +983,19 @@ const Modem = (() => {
       const llr = llrFromZ(P.NSC, f.hdrZ, P.NHDR, 1), soft = new Float64Array(n);
       for (let i = 0; i < n; i++) soft[i] = llr[map[i]];
       const hb = getBytes(viterbi(soft, n / 2), 3);
-      const mode = hb[0] >> 6, len = ((hb[0] & 0x3f) << 4) | (hb[1] >> 4);
-      if (crc8([hb[0], hb[1]]) !== hb[2] || mode > 2 || len < 1) {
-        this.onEvent({ type: 'error', reason: 'ヘッダのCRC不一致', ...this.stats() });
+      const mode = hb[0] >> 6, len = ((hb[0] & 0x3f) << 4) | (hb[1] >> 4), ver = hb[1] & 0x0f;
+      let reason = null;
+      if (crc8([hb[0], hb[1]]) !== hb[2] || mode > 2 || len < 1) reason = 'ヘッダのCRC不一致';
+      else if (ver > VERSION) reason = `未対応のバージョン(v${ver})`;   // 本文の形式が分からないので読まない
+      else if (ver === 1 && len <= PKT_HDR) reason = 'ヘッダの長さが不正';
+      if (reason) {
+        this.onEvent({ type: 'error', reason, ver: reason === 'ヘッダのCRC不一致' ? -1 : ver, ...this.stats() });
         this.endFrame();
         return;
       }
-      f.mode = mode; f.len = len; f.S = payloadSymbols(P, len, mode);
+      f.mode = mode; f.len = len; f.ver = ver; f.S = payloadSymbols(P, len, mode);
       f.payZ = new Float64Array(2 * f.S * P.NSC);
-      this.onEvent({ type: 'header', mode, len, prof: f.prof, total: f.S });
+      this.onEvent({ type: 'header', mode, len, ver, prof: f.prof, total: f.S });
     }
 
     decodePayload() {
@@ -882,8 +1008,21 @@ const Modem = (() => {
       const all = getBytes(viterbi(soft, nInfo), f.len + 2);
       const body = all.slice(0, f.len);
       const crcRx = (all[f.len] << 8) | all[f.len + 1], crcCalc = crc16(body);
-      this.onEvent({ type: 'frame', ok: crcRx === crcCalc, bytes: body, crcRx, crcCalc, ...this.stats() });
-      this.endFrame();
+      const st = this.stats(), crcOk = crcRx === crcCalc;
+      const pkt = crcOk && f.ver === 1 ? parsePacket(body) : null;
+      const ok = crcOk && (f.ver === 0 || !!pkt);
+      const reason = !crcOk ? 'CRC-16不一致' : ok ? '' : 'パケットヘッダが不正';
+      const end = f.pos - (P.WIN_OFF - P.W) * f.r;    // フレームの末尾(受信サンプル位置)
+      this.onEvent({ ...st, type: 'frame', ok, reason, ver: f.ver, bytes: body, crcRx, crcCalc,
+        pkt: pkt && { id: pkt.id, seq: pkt.seq, total: pkt.total } });
+      if (ok && f.ver === 0) {                        // 旧形式: このフレームだけで1メッセージ(CRC-16 で検証済み)
+        this.onEvent({ ...st, type: 'message', ok: true, ver: 0, total: 1, bytes: body, dur: (end - f.s0) / FS });
+      } else if (pkt) {
+        // 次のパケットが来ないと判断するまでの時間: 満杯のパケット2つ分(1つ欠けても待てる)+ 0.5秒
+        const wait = 2 * (frameSamples(PKT_HDR + PKT_DATA, f.mode, f.prof) + PKT_GAP) + FS / 2;
+        this.asm.add(pkt, f.s0, end, wait, st);
+      }
+      this.endFrame(end);
     }
 
     stats() {
@@ -897,15 +1036,20 @@ const Modem = (() => {
       };
     }
 
-    endFrame() {
-      this.detB = Math.floor(this.fr.pos);            // フレームの続きから検出を再開
+    /** end: フレームの末尾(分かっていれば)。そこから同期検出を再開する。
+        直接波の判定で手前 FIRST_WIN サンプルの相関値も使うので、その分さかのぼって計算し直す。
+        (以前は次のシンボルの FFT 窓の位置から再開していたため、フレームの直後に続くチャープの頭を見落としていた) */
+    endFrame(end) {
+      this.detB = Math.floor(end === undefined ? this.fr.pos : end) - FIRST_WIN;
       this.state = 'search'; this.cand = null; this.fr = null;
     }
   }
 
   return {
     FS, L, GAP, F0, F1, MAX_LEN, MODES, PROFILES,
-    buildFrame, frameSamples, Receiver, crc8, crc16,
+    VERSION, PKT_HDR, PKT_DATA, PKT_GAP, MAX_PKTS, MAX_MSG,
+    buildFrame, frameSamples, packetize, parsePacket, messagePackets, messageSamples,
+    Receiver, crc8, crc16, crc32,
     scFreq: (prof, j) => (PROFILES[prof].K0 + j) * PROFILES[prof].DF,
   };
 })();
@@ -966,7 +1110,7 @@ const S = {
   ctx: null, ready: null, txOut: null, rxIn: null, analyser: null, sink: null, cap: null, capKind: '',
   mic: null, micSrc: null, listening: false, loopConnected: false,
   sending: null, txGuard: { from: -1, to: -1 },
-  spec: null, noiseFloor: 0, level: 0, rhoDisp: 0, quality: null, rxInfo: '',
+  spec: null, noiseFloor: 0, level: 0, rhoDisp: 0, quality: null, rxInfo: '', rxMsg: null,
 };
 
 /* ---------- 受信器 ---------- */
@@ -1022,33 +1166,64 @@ function applyDigitalLoop() {
 }
 
 /* ==========================================================================
- *  送信: Modem.buildFrame で波形を作り AudioBufferSource で再生
+ *  送信: メッセージをパケットに分け(Modem.packetize)、1パケット = 1フレームずつ
+ *  Modem.buildFrame で波形を作って AudioBufferSource で順に再生する。
+ *  長いメッセージでも全体の波形をまとめて作らないよう、再生予定が TX_AHEAD 秒先まで
+ *  埋まる分だけ作って予約する(パケット間は Modem.PKT_GAP サンプルの無音)。
  * ========================================================================== */
+const TX_AHEAD = 8;                      // 何秒先まで予約しておくか(満杯のパケットは最長で約3秒)
 async function sendText() {
   if (S.sending) { abortSend(); return; }
   const text = els.txText.value;
-  const payload = new TextEncoder().encode(text);
-  if (payload.length < 1 || payload.length > Modem.MAX_LEN) return;
+  const msg = new TextEncoder().encode(text);
+  if (msg.length < 1 || msg.length > Modem.MAX_MSG) return;
   const ctx = await ensureAudio();
   const mode = Modem.MODES[cfg.mode], prof = Modem.PROFILES[cfg.prof];
-  const samples = Modem.buildFrame(payload, cfg.mode, cfg.prof);
-  const buf = ctx.createBuffer(1, samples.length, ctx.sampleRate);
-  buf.copyToChannel(samples, 0);
-  const src = ctx.createBufferSource();
-  src.buffer = buf;
+  const id = crypto.getRandomValues(new Uint16Array(1))[0];      // メッセージID(送信ごとに乱数)
+  const pkts = Modem.packetize(msg, id);
+  const total = Modem.messageSamples(msg.length, cfg.mode, cfg.prof), sr = ctx.sampleRate;
   const env = ctx.createGain();
-  src.connect(env).connect(S.txOut);
-  const start = ctx.currentTime + 0.1, dur = samples.length / ctx.sampleRate;
-  src.start(start);
-  const f0 = Math.round(start * ctx.sampleRate);
-  S.txGuard = { from: f0 - 4800, to: f0 + samples.length + 24000 };
-  S.sending = { src, env, start, end: start + dur };
-  src.onended = () => {
-    env.disconnect();
-    if (S.sending && S.sending.src === src) { S.sending = null; updateSendUi(); }
+  env.connect(S.txOut);
+  const f0 = Math.round((ctx.currentTime + 0.1) * sr);        // 再生位置はサンプル単位(整数)で管理する
+  S.txGuard = { from: f0 - 4800, to: f0 + total + 24000 };
+  const s = S.sending = {
+    env, pkts, mode: cfg.mode, prof: cfg.prof, id, next: 0, at: f0, srcs: new Set(),
+    start: f0 / sr, end: (f0 + total) / sr,
+    pktDur: (Modem.frameSamples(Modem.PKT_HDR + Modem.PKT_DATA, cfg.mode, cfg.prof) + Modem.PKT_GAP) / sr,
   };
+  pumpSend(s);
+  s.timer = setInterval(() => pumpSend(s), 500);              // onended が遅れたときの保険
   updateSendUi();
-  log('tx', text, `${prof.name}・${mode.name}(${mode.mod} r=${mode.rate})/ ${payload.length} バイト / ${dur.toFixed(2)} 秒 / 実効 ${Math.round(payload.length * 8 / dur)} bps`);
+  const dur = total / sr;
+  log('tx', text, `${prof.name}・${mode.name}(${mode.mod} r=${mode.rate})/ ${msg.length} バイト / ` +
+    `${pkts.length} パケット(ID ${hex4(id)})/ ${dur.toFixed(2)} 秒 / 実効 ${Math.round(msg.length * 8 / dur)} bps`);
+}
+/** 再生予定が TX_AHEAD 秒先まで埋まるように、次のパケットの波形を作って予約する */
+function pumpSend(s) {
+  if (S.sending !== s) return;
+  const ctx = S.ctx, sr = ctx.sampleRate;
+  while (s.next < s.pkts.length && s.at / sr < ctx.currentTime + TX_AHEAD) {
+    const samples = Modem.buildFrame(s.pkts[s.next], s.mode, s.prof);
+    const buf = ctx.createBuffer(1, samples.length, sr);
+    buf.copyToChannel(samples, 0);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(s.env);
+    src.start(s.at / sr);
+    s.srcs.add(src);
+    const last = s.next === s.pkts.length - 1;
+    src.onended = () => {
+      s.srcs.delete(src); src.disconnect();
+      if (last) finishSend(s); else pumpSend(s);
+    };
+    s.at += samples.length + Modem.PKT_GAP;
+    s.next++;
+  }
+}
+function finishSend(s) {
+  clearInterval(s.timer);
+  setTimeout(() => s.env.disconnect(), 100);
+  if (S.sending === s) { S.sending = null; updateSendUi(); }
 }
 function abortSend() {
   const s = S.sending;
@@ -1056,11 +1231,13 @@ function abortSend() {
   const now = S.ctx.currentTime;
   s.env.gain.setValueAtTime(s.env.gain.value, now);
   s.env.gain.linearRampToValueAtTime(0, now + 0.01);     // 10msでフェードアウト(クリック防止)
-  s.src.stop(now + 0.02);
-  S.sending = null;
-  updateSendUi();
-  log('info', '送信を中止しました');
+  for (const src of s.srcs) { src.onended = null; src.stop(now + 0.02); }   // 予約済みで未再生のパケットも止める
+  S.txGuard.to = Math.round((now + 0.02) * S.ctx.sampleRate) + 24000;
+  finishSend(s);
+  log('info', '送信を中止しました', `${txPacketNo(s, now)} / ${s.pkts.length} パケット目で中止`);
 }
+/** 時刻 t に再生中のパケット番号(1始まり)。最後以外のパケットはすべて同じ長さ */
+const txPacketNo = (s, t) => clamp(Math.floor((t - s.start) / s.pktDur) + 1, 1, s.pkts.length);
 
 /* ==========================================================================
  *  受信開始 / 停止
@@ -1095,6 +1272,7 @@ async function startListening() {
     }
     receiver.reset();
     receiver.threshold = cfg.thr;
+    S.rxMsg = null;
     S.noiseFloor = 0;                                // 背景ノイズの推定をやり直す
     S.listening = true;
     setCapture(true);
@@ -1110,7 +1288,8 @@ function stopListening() {
   setCapture(false);
   if (S.micSrc) { S.micSrc.disconnect(); S.micSrc = null; }
   if (S.mic) { S.mic.getTracks().forEach(t => t.stop()); S.mic = null; }
-  receiver.reset();
+  receiver.reset();                                // 組み立て途中のメッセージも捨てる
+  S.rxMsg = null;
   setRxStatus('停止中', '');
   els.rxBar.style.width = '0';
   els.rxBtn.textContent = '受信開始';
@@ -1127,33 +1306,52 @@ function onRxEvent(ev) {
       break;
     case 'sync':
       setRxStatus(`同期検出 ${Modem.PROFILES[ev.prof].name} ρ=${ev.rho.toFixed(2)}`, 'sync');
-      els.rxBar.style.width = '0';
+      if (!S.rxMsg) els.rxBar.style.width = '0';    // メッセージの途中なら全体の進み具合を残す
       break;
     case 'header':
-      setRxStatus(`受信中 0/${ev.total}(${Modem.PROFILES[ev.prof].name}・${Modem.MODES[ev.mode].name}・${ev.len}B)`, 'data');
       S.rxInfo = `${Modem.PROFILES[ev.prof].name}・${Modem.MODES[ev.mode].name}・${ev.len}B`;
+      showRxProgress(0, ev.total);
       break;
     case 'progress':
-      setRxStatus(`受信中 ${ev.done}/${ev.total}(${S.rxInfo})`, 'data');
-      els.rxBar.style.width = (ev.done / ev.total * 100).toFixed(1) + '%';
+      showRxProgress(ev.done, ev.total);
       break;
-    case 'frame': {
+    case 'frame':                                   // 1フレーム(パケット)ごと。正常なら 'packet' / 'message' が続く
       showQuality(ev);
-      els.rxBar.style.width = '100%';
-      const meta = qualityText(ev);
       if (!ev.ok) {
-        log('err', '受信エラー', `CRC不一致(受信 ${hex4(ev.crcRx)} / 計算 ${hex4(ev.crcCalc)})・${meta}`);
+        const why = ev.reason === 'CRC-16不一致' ? `CRC-16不一致(受信 ${hex4(ev.crcRx)} / 計算 ${hex4(ev.crcCalc)})` : ev.reason;
+        log('err', '受信エラー', `${why}・${S.rxMsg ? `パケット受信中(${S.rxMsg.got}/${S.rxMsg.total})・` : ''}${qualityText(ev)}`);
+        flashRx('受信エラー', 'error');
+      }
+      break;
+    case 'packet':
+      S.rxMsg = ev;
+      setRxStatus(`受信中 パケット ${ev.got}/${ev.total}(ID ${hex4(ev.id)})`, 'data');
+      els.rxBar.style.width = (ev.got / ev.total * 100).toFixed(1) + '%';
+      break;
+    case 'message': {                               // メッセージ全体(バージョン1は CRC-32、旧形式は CRC-16 で検証)
+      S.rxMsg = null;
+      els.rxBar.style.width = '100%';
+      const meta = messageText(ev);
+      if (!ev.ok) {
+        log('err', '受信エラー', `CRC-32不一致(受信 ${hex8(ev.crcRx)} / 計算 ${hex8(ev.crcCalc)})・${meta}`);
         flashRx('受信エラー', 'error');
         break;
       }
       try {
         const text = new TextDecoder('utf-8', { fatal: true }).decode(ev.bytes);
-        log('rx', text, `CRC OK・${meta}`);
+        log('rx', text, `${ev.ver === 0 ? 'CRC-16 OK(旧形式 v0)' : 'CRC-32 OK'}・${meta}`);
         flashRx('受信完了', 'data');
       } catch (e) {
         log('err', '受信エラー', `UTF-8として不正・${meta}`);
         flashRx('受信エラー', 'error');
       }
+      break;
+    }
+    case 'incomplete': {                            // パケットの欠落でメッセージを組み立てられなかった
+      S.rxMsg = null;
+      const list = ev.missing.slice(0, 20).map(s => s + 1).join(', ') + (ev.missing.length > 20 ? ' …' : '');
+      log('err', '受信エラー', `パケット欠落(${ev.got}/${ev.total} 受信、欠落: ${list} 番目)・ID ${hex4(ev.id)}・${ev.reason}`);
+      flashRx('受信エラー', 'error');
       break;
     }
     case 'error':
@@ -1163,12 +1361,25 @@ function onRxEvent(ev) {
       break;
   }
 }
+/** フレーム受信中の表示。複数パケットのメッセージなら、バーはメッセージ全体の進み具合にする */
+function showRxProgress(done, total) {
+  const m = S.rxMsg;
+  setRxStatus(`受信中 ${m ? `パケット ${m.got}/${m.total}・` : ''}${done}/${total}(${S.rxInfo})`, 'data');
+  els.rxBar.style.width = ((m ? (m.got + done / total) / m.total : done / total) * 100).toFixed(1) + '%';
+}
 const hex4 = n => '0x' + n.toString(16).toUpperCase().padStart(4, '0');
+const hex8 = n => (n < 0 ? '--' : '0x' + n.toString(16).toUpperCase().padStart(8, '0'));
 const fmt = (v, d = 1) => (Number.isFinite(v) ? v.toFixed(d).replace(/^-(0(\.0+)?)$/, '$1') : '--');
 const fmtSnr = v => (v > 60 ? '60超' : fmt(v));       // 雑音がほぼ無い(デジタルループバック等)ときは上限表示
 function qualityText(ev) {
   const m = Modem.MODES[ev.mode];
   return `${Modem.PROFILES[ev.prof].name}・${m.name} ${Math.round(m.bps)}bps / ${ev.len} バイト / SNR ${fmtSnr(ev.snr)} dB / MER ${fmt(ev.mer)} dB / 同期相関 ${ev.rho.toFixed(2)} / クロック差 ${fmt(ev.ppm, 0)} ppm`;
+}
+/** メッセージ単位の説明(品質の値は最後のパケットのもの) */
+function messageText(ev) {
+  const pk = ev.ver === 0 ? '' : `${ev.total} パケット(ID ${hex4(ev.id)})/ `;
+  const rate = ev.dur > 0 ? ` / ${ev.dur.toFixed(2)} 秒・実効 ${Math.round(ev.len * 8 / ev.dur)} bps` : '';
+  return `${pk}${qualityText(ev)}${rate}`;
 }
 function flashRx(text, cls) {
   setRxStatus(text, cls);
@@ -1377,7 +1588,9 @@ function drawQuality() {
     ['シンボル長', `${Modem.PROFILES[q.prof].name}(${Modem.PROFILES[q.prof].NSC}本)`],
     ['モード', q.mode >= 0 ? `${Modem.MODES[q.mode].name} ${Modem.MODES[q.mode].mod}` : '--'],
     ['同期相関', q.rho.toFixed(2)], ['SNR', `${fmtSnr(q.snr)} dB`], ['MER', `${fmt(q.mer)} dB`],
-    ['クロック差', `${fmt(q.ppm, 0)} ppm`], ['結果', q.type === 'frame' ? (q.ok ? 'CRC OK' : 'CRC NG') : 'ヘッダNG'],
+    ['クロック差', `${fmt(q.ppm, 0)} ppm`], ['結果', q.type === 'frame' ? (q.ok ? 'CRC-16 OK' : 'NG') : 'ヘッダNG'],
+    ['形式', q.ver === 0 ? 'v0(旧形式)' : q.ver > 0 ? `v${q.ver}` : '--'],
+    ...(q.pkt ? [['パケット', `${q.pkt.seq + 1} / ${q.pkt.total}`]] : []),
   ] : [['状態', '未受信']];
   els.stats.innerHTML = '';
   for (const [k, v] of items) {
@@ -1392,12 +1605,13 @@ function drawQuality() {
 /** 送信UI */
 function updateSendUi() {
   const bytes = new TextEncoder().encode(els.txText.value).length;
-  const ok = bytes >= 1 && bytes <= Modem.MAX_LEN;
-  const dur = ok ? Modem.frameSamples(bytes, cfg.mode, cfg.prof) / Modem.FS : 0;
+  const ok = bytes >= 1 && bytes <= Modem.MAX_MSG;
+  const dur = ok ? Modem.messageSamples(bytes, cfg.mode, cfg.prof) / Modem.FS : 0;
   els.txInfo.innerHTML = '';
   const span = document.createElement('span');
-  span.textContent = `${bytes} / ${Modem.MAX_LEN} バイト` + (ok ? `・${dur.toFixed(2)} 秒・実効 ${Math.round(bytes * 8 / dur)} bps` : '');
-  if (bytes > Modem.MAX_LEN) span.className = 'over';
+  span.textContent = `${bytes} バイト` + (ok ? `・${Modem.messagePackets(bytes)} パケット・${fmtDur(dur)}・実効 ${Math.round(bytes * 8 / dur)} bps` : '') +
+    (bytes > Modem.MAX_MSG ? `(上限 ${Modem.MAX_MSG} バイトを超えています)` : '');
+  if (bytes > Modem.MAX_MSG) span.className = 'over';
   els.txInfo.append(span);
   if (S.sending) {
     els.sendBtn.textContent = '送信中止'; els.sendBtn.classList.add('danger'); els.sendBtn.disabled = false;
@@ -1409,9 +1623,15 @@ function updateSendUi() {
 function drawTxProgress() {
   const s = S.sending;
   if (!s) return;
-  const p = clamp((S.ctx.currentTime - s.start) / (s.end - s.start), 0, 1);
+  const now = S.ctx.currentTime, p = clamp((now - s.start) / (s.end - s.start), 0, 1);
   els.txBar.style.width = (p * 100).toFixed(1) + '%';
-  els.txState.textContent = `送信中… ${(p * 100).toFixed(0)}%`;
+  els.txState.textContent = `送信中… ${(p * 100).toFixed(0)}%(パケット ${txPacketNo(s, now)}/${s.pkts.length}・残り ${fmtDur(Math.max(0, s.end - now))})`;
+}
+/** 秒数の表示(1分以上は「分・秒」、1時間以上は「時間・分」) */
+function fmtDur(sec) {
+  if (sec < 60) return `${sec.toFixed(2)} 秒`;
+  const m = Math.floor(sec / 60), r = Math.floor(sec - m * 60);
+  return m >= 60 ? `${Math.floor(m / 60)} 時間 ${m % 60} 分` : `${m} 分 ${r} 秒`;
 }
 
 function renderLoop() {
