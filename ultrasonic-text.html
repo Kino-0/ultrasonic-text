@@ -1490,7 +1490,8 @@ const Modem = (() => {
 <script>
 'use strict';
 
-/* マイク入力の生サンプルをメインスレッドへ送る AudioWorklet(Blob URL で読み込む) */
+/* マイク入力の生サンプルをメインスレッドへ送る AudioWorklet(data: URL で読み込む。
+   file:// で開くとオリジンが null になり、blob: URL のモジュールは読み込みを拒否されるため) */
 const WORKLET_SRC = `
 class ModemCapture extends AudioWorkletProcessor {
   constructor() {
@@ -1577,8 +1578,7 @@ function ensureAudio() {
     S.rxIn.connect(S.analyser); S.analyser.connect(S.sink);
     S.spec = new Float32Array(S.analyser.frequencyBinCount);
     try {
-      const url = URL.createObjectURL(new Blob([WORKLET_SRC], { type: 'application/javascript' }));
-      await ctx.audioWorklet.addModule(url);
+      await ctx.audioWorklet.addModule('data:text/javascript;charset=utf-8,' + encodeURIComponent(WORKLET_SRC));
       const node = new AudioWorkletNode(ctx, 'modem-capture', {
         numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], channelCount: 1, channelCountMode: 'explicit',
       });

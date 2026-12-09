@@ -12,7 +12,7 @@
 
 ## 動かし方
 
-マイクを使うため、**HTTPS** か **http://localhost** で開く必要があります(`file://` では動きません)。
+マイクを使うため、**HTTPS** か **http://localhost** で開いてください。Chrome では、ファイルを直接開いても(`file://`)動きます。
 
 ```sh
 python3 -m http.server 8000
