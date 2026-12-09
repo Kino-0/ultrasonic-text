@@ -116,6 +116,8 @@ const TEXTS = scenario.startsWith('long')
           // 受信ログが出るまでの遅延(送信終了から)
           await page.waitForFunction(() => { const li = document.querySelector('#log li'); return li && !li.className.includes('tx'); }, null, { timeout: 3000, polling: 20 }).catch(() => {});
           const lat = Date.now() - tEnd;
+          // 複数パケットでは途中のパケットのエラーが先にログに出るので、組み立ての結果(受信 / パケット欠落)が出るまで待つ
+          await page.waitForFunction(() => !S.rxMsg && receiver.state === 'search', null, { timeout: 8000, polling: 50 }).catch(() => {});
           const l = await lastLog();
           const pass = l.cls.includes('rx') && l.msg === t;
           if (pass) ok++;
