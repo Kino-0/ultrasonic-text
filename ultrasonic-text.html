@@ -75,6 +75,8 @@
   .modes .seg span { font-size: 11px; color: var(--muted); }
   .modes input:checked + .seg { border-color: var(--accent); background: #12324a; }
   .modes.two { grid-template-columns: repeat(2, 1fr); }
+  .modes.four { grid-template-columns: repeat(4, 1fr); }
+  .check.off { opacity: .45; }
 
   /* スライダー */
   .slider { margin: 10px 0; }
@@ -125,6 +127,10 @@
   .log-item.err .msg { color: var(--err); font-weight: 700; }
   .log-item.info .tag { background: var(--panel2); color: var(--muted); }
   .log-item.info .msg { color: var(--muted); font-size: 13px; }
+  .log-item.ack .tag { background: #0f2f24; color: var(--ok); }
+  .log-item.ack .msg { color: var(--ok); font-size: 13px; }
+  .log-item.txerr .tag { background: #3a1515; color: var(--err); }
+  .log-item.txerr .msg { color: var(--err); font-weight: 700; }
 
   .help { font-size: 13px; color: #c9d4de; }
   .help h3 { font-size: 13px; margin: 10px 0 4px; color: var(--text); }
@@ -138,7 +144,7 @@
 
 <header>
   <h1>超音波テキスト通信 <span style="font-size:14px;color:var(--accent)">高速版 OFDM</span></h1>
-  <p class="sub">18.05〜19.92kHz帯 OFDM(160 / 80サブキャリア)・DBPSK/DQPSK・畳み込み符号 / 750〜2250 bps / UTF-8(日本語対応)/ 長さ無制限(パケット分割・CRC-32)/ 送受信同一ページ</p>
+  <p class="sub">18.05〜19.92kHz帯 OFDM(160 / 80サブキャリア)・DBPSK/DQPSK・畳み込み符号 / 750〜2250 bps / UTF-8(日本語対応)/ 長さ無制限(パケット分割・CRC-32)/ 半二重の双方向(欠けたパケットの再送・SNR による自動モード選択)</p>
 </header>
 
 <!-- HTTPS / localhost 前提の注意(JSで安全なコンテキストかどうかを判定して色を変える) -->
@@ -153,13 +159,14 @@
   <div class="col">
     <section class="card">
       <h2>送信 <span class="hint">Ctrl+Enter でも送信</span></h2>
-      <textarea id="txText" placeholder="送信するテキストを入力(長さの上限なし。231バイトずつのパケットに分けて送ります)">こんにちは、超音波通信のテストです。OFDM高速版で送信しています。Hello, ultrasonic world!</textarea>
+      <textarea id="txText" placeholder="送信するテキストを入力(長さの上限なし。パケットに分けて送ります)">こんにちは、超音波通信のテストです。OFDM高速版で送信しています。Hello, ultrasonic world!</textarea>
       <div class="row" style="justify-content: space-between; margin-top: 8px;">
         <span id="txInfo" class="small mono"></span>
         <button id="sendBtn">送信</button>
       </div>
       <div class="progress"><div id="txBar"></div></div>
       <div id="txState" class="small" style="margin-top: 4px;">待機中</div>
+      <div id="linkInfo" class="small mono" style="margin-top: 2px;"></div>
     </section>
 
     <section class="card">
@@ -174,10 +181,15 @@
 
     <section class="card">
       <h2>設定</h2>
-      <div class="small" style="margin-bottom: 4px;">シンボル長(送信側のみ指定・受信側は自動判別)</div>
+      <div class="small" style="margin-bottom: 4px;">通信方式(受信側はどちらの形式も受信できます)</div>
+      <div class="modes two" id="links">
+        <label><input type="radio" name="link" value="1" checked><span class="seg"><b>双方向(半二重)</b><span>欠けたパケットを再送<br>受信確認・自動モード</span></span></label>
+        <label><input type="radio" name="link" value="0"><span class="seg"><b>片方向</b><span>送りっぱなし<br>1台での試験・旧版の受信側</span></span></label>
+      </div>
+      <div class="small" style="margin: 8px 0 4px;">シンボル長(送信側のみ指定・受信側は自動判別)</div>
       <div class="modes two" id="profs"></div>
       <div class="small" style="margin: 8px 0 4px;">変調モード(送信側のみ指定・受信側は自動判別)</div>
-      <div class="modes" id="modes"></div>
+      <div class="modes four" id="modes"></div>
       <div class="slider">
         <label for="vol"><span>音量</span><span id="volVal"></span></label>
         <input id="vol" type="range" min="0" max="100" step="1" value="50">
@@ -186,10 +198,10 @@
         <label for="thr"><span>同期しきい値(チャープ相関)</span><span id="thrVal"></span></label>
         <input id="thr" type="range" min="0.20" max="0.90" step="0.01" value="0.45">
       </div>
-      <label class="check"><input id="selfRx" type="checkbox" checked>
-        <span>自分の送信音も受信する<br><span class="small">1台でスピーカー→マイクの音響テストをする場合はON。2台で通信するときはOFF推奨。</span></span></label>
-      <label class="check"><input id="digiLoop" type="checkbox">
-        <span>デジタルループバック<br><span class="small">送信信号を内部で受信器へ直結(スピーカー/マイクを介さない動作確認用)。</span></span></label>
+      <label class="check" id="selfRxRow"><input id="selfRx" type="checkbox" checked>
+        <span>自分の送信音も受信する(片方向のみ)<br><span class="small">1台でスピーカー→マイクの音響テストをする場合はON。2台で通信するときはOFF推奨。双方向では自分の音を常に無視します。</span></span></label>
+      <label class="check" id="digiLoopRow"><input id="digiLoop" type="checkbox">
+        <span>デジタルループバック(片方向のみ)<br><span class="small">送信信号を内部で受信器へ直結(スピーカー/マイクを介さない動作確認用)。双方向には相手が要るので使えません。</span></span></label>
       <div id="phyInfo" class="small mono" style="margin-top: 8px;"></div>
     </section>
   </div>
@@ -238,18 +250,21 @@
       <h3>使い方</h3>
       <ol>
         <li>HTTPS か localhost でこのページを開く。</li>
-        <li>受信側で「受信開始」→ マイクの使用を許可。</li>
-        <li>送信側でシンボル長とモードを選び、テキストを入力して「送信」。受信側はどちらも自動判別します。</li>
+        <li><b>双方向(既定):</b>2台ともこのページを開き、受信側で「受信開始」→ マイクの使用を許可。送信側はテキストを入力して「送信」(マイクも自動で開きます)。
+          受信側は届いたパケットを確認して欠けた番号を知らせ、送信側はそれだけを送り直します。全部届くと送信側に「送達確認」が出ます。
+          どちらの端末からも送れます(相手と交互に音を出す半二重です)。</li>
+        <li><b>変調モード「自動」:</b>相手が知らせてきた受信 SNR と欠けたパケットの数で、堅牢・標準・高速を送信中に切り替えます。</li>
+        <li><b>片方向:</b>送りっぱなし(受信確認なし)。1台での試験や、以前の版の受信側に送るとき、複数台に同時に送るときに使います。</li>
         <li><b>シンボル長:</b>端末を机などに置いて使うなら「長シンボル」(残響に強い・既定)。手に持って動かす/少しでも速く届けたいなら「短シンボル」(ドップラーに強い)。</li>
         <li>失敗が続くときは、音量を上げる/距離を縮める/「堅牢」モードにする/同期しきい値を下げる。</li>
       </ol>
       <h3>テスト手順</h3>
       <ol>
-        <li><b>内部テスト:</b>「デジタルループバック」ON →「受信開始」→ シンボル長×モードの各組み合わせで「送信」。ログに同じ文字が出ればモデムは正常。</li>
-        <li><b>1台の音響テスト:</b>デジタルループバックOFF・「自分の送信音も受信する」ON で送信。コンスタレーションが4点(堅牢は2点)にまとまり、サブキャリアSNRが概ね 10dB 以上なら良好。</li>
-        <li><b>2台テスト:</b>両方でページを開き、受信側は「受信開始」。送信側は「自分の送信音も受信する」OFF。30cm〜1mでスピーカーをマイクに向け、「標準」から試す。</li>
-        <li><b>長文の確認:</b>1000バイトを超える文を送ると、複数のパケットに分けて送られ、受信側に1つのメッセージとして表示されます。</li>
-        <li><b>エラー確認:</b>送信中にマイクを指でふさぐと「受信エラー」が表示されます(そのパケットの CRC-16不一致。複数パケットのメッセージなら、続けてパケット欠落も)。</li>
+        <li><b>内部テスト:</b>通信方式を「片方向」、「デジタルループバック」ON →「受信開始」→ シンボル長×モードの各組み合わせで「送信」。ログに同じ文字が出ればモデムは正常。</li>
+        <li><b>1台の音響テスト:</b>「片方向」で、デジタルループバックOFF・「自分の送信音も受信する」ON で送信。コンスタレーションが4点(堅牢は2点)にまとまり、サブキャリアSNRが概ね 10dB 以上なら良好。</li>
+        <li><b>2台テスト(双方向):</b>両方でページを開き「受信開始」。30cm〜1mでスピーカーをマイクに向け、「自動」で送る。送信側のログに「送達確認」が出れば成功。</li>
+        <li><b>再送の確認:</b>1000バイトを超える文を送り、途中でマイクを指でふさぐ。受信側に「再送を要求しました」、送信側に「再送要求を受信」が出て、最後に送達確認になります。</li>
+        <li><b>片方向の長文:</b>欠けたパケットがあると「パケット欠落」として受信エラーになります(片方向には再送がありません)。</li>
       </ol>
       <h3>方式</h3>
       <table>
@@ -266,9 +281,11 @@
       <p class="small" style="margin-top:6px">フレーム: 同期チャープ(85ms)→ 無音10.7ms → 基準シンボル×2 → ヘッダ1シンボル(モード・長さ・バージョン・CRC-8)→ 本文+CRC-16。
         差動変調(前シンボルとの位相差)なので伝送路推定は不要。受信側はチャープの向きでシンボル長を、ヘッダでモードを判別し、
         基準シンボル対からクロック差(ppm)を推定して再標本化・追従します。本文はフレーム全体でインタリーブし、軟判定ビタビで復号します。</p>
-      <p class="small">パケット(バージョン1): メッセージに CRC-32 を付けて 231 バイトずつに分け、それぞれに ID・通し番号・総数(各16bit)を付けて
-        1パケット = 1フレームで送ります(パケット間は無音 50ms)。受信側は ID ごとに通し番号順に並べ、全部そろったら CRC-32 を照合します。
-        欠けたパケットがあると「パケット欠落」として受信エラーになります。旧形式(バージョン0、1フレーム最大1023バイト)のフレームも受信できます。</p>
+      <p class="small">パケット: メッセージに CRC-32 を付けてパケットに分け、ID・通し番号・総数を付けて1パケット = 1フレームで送ります(パケット間は無音 50ms)。
+        片方向(形式 v1)は 231 バイトずつ送りっぱなしで、欠けたパケットがあると「パケット欠落」になります。旧形式(v0、1フレーム最大1023バイト)も受信できます。</p>
+      <p class="small">双方向(形式 v2、半二重): データは 228 バイトずつ、1回の番で最大8パケット。受信側は番が終わるたびに受信確認(受信済みのビットマップと受信 SNR)を返し、
+        送信側は欠けたパケットだけを送り直します。各フレームに「この番の残り時間」を入れるので、受信側は途中のフレームを落としても相手の番の終わりが分かり、割り込みません。
+        応答がなければ確認要求を送り直し(5回まで)、自動モードでは相手が測った実効SNR(サブキャリアごとの SNR を伝送容量で平均した値)が 7dB 以上で標準、11dB 以上で高速を選び、読めなかったパケットが多ければ1段下げます。</p>
     </section>
   </div>
 </main>
@@ -289,8 +306,11 @@ const Modem = (() => {
   const MAX_LEN = 1023;             // 1フレームの本文最大バイト数(ヘッダの長さフィールド10bit)
   /* フレーム形式のバージョン(ヘッダの予約4bitに入れる)
        0 … 旧形式。1フレーム = 1メッセージ(本文 = テキストそのもの、CRC-16 のみ)。受信だけ対応
-       1 … パケット形式。本文の先頭にパケットヘッダ(ID・通し番号・総数)を置き、メッセージ全体に CRC-32 を付ける */
-  const VERSION = 1;
+       1 … パケット形式(片方向)。本文の先頭にパケットヘッダ(ID・通し番号・総数)を置き、メッセージ全体に CRC-32 を付ける
+       2 … 双方向(半二重)形式。データ・受信確認(STATUS)・確認要求(POLL)の3種類。欠けたパケットだけを再送する(Link) */
+  const VERSION = 1;                // 片方向で送るときの形式
+  const LINK_VER = 2;               // 双方向で送るときの形式
+  const MAX_VER = 2;                // 受信できる最新の形式
   const PKT_HDR = 6;                // パケットヘッダ: ID 16bit + 通し番号 16bit + 総数 16bit(ビッグエンディアン)
   const PKT_DATA = 231;             // 1パケットのデータ最大バイト数。ヘッダ込み 237B は全モード・全シンボル長でシンボル境界ちょうど
   const MAX_PKTS = 0xffff;          // 総数フィールド 16bit
@@ -602,6 +622,74 @@ const Modem = (() => {
     return (n - 1) * (frameSamples(PKT_HDR + PKT_DATA, modeIdx, profIdx) + PKT_GAP) + frameSamples(PKT_HDR + last, modeIdx, profIdx);
   }
 
+  /* ---------------- 双方向(半二重)の形式(バージョン2) ----------------
+     本文の先頭は共通で 種別(1) + 残り時間(2) + ID(2)。数値はビッグエンディアン。
+       残り時間 … このフレームの末尾から、同じ送信(番)の最後のフレームの末尾までのサンプル数 ÷ 256(切り上げ)。
+                   最後のフレームは 0。受信側はこれで「相手の番がいつ終わるか」を知り、後のフレームを落としても割り込まない。
+       DATA   (1): + 通し番号(2) + 総数(2) + データ(1〜228)。ヘッダ込み最大 237B(ver 1 と同じくシンボル境界ちょうど)
+       STATUS (2): + 総数(2) + フラグ(1) + SNR(1) + 聞こえたフレーム数(1) + 正しく復号できた数(1) + 先頭(2) + 受信済みビットマップ(0〜8)
+                   フラグ: bit0 完了(全パケットがそろい CRC-32 一致)/ bit1 やり直し(CRC-32 不一致で全部を捨てた)
+                           両方立っていれば、CRC-32 不一致のまま受信側があきらめた
+                   SNR: 相手の直前の番で正しく読めたフレーム(なければ聞こえた全フレーム)の実効SNR の中央値。0.5dB 単位の符号付き(-128 = 不明)
+                   先頭: これより前の通し番号はすべて受信済み。ビットマップの bit k(MSB 先頭)= 通し番号 先頭+k を受信済み
+       POLL   (3): + 総数(2)。受信確認(STATUS)を求める */
+  const T_DATA = 1, T_STATUS = 2, T_POLL = 3;
+  const L2_HDR = 9, L2_DATA = 228, L2_MIN = 7;
+  const L2_MAX_MSG = MAX_PKTS * L2_DATA - 4;
+  const REST_UNIT = 256;
+  const SPAN = 64;                  // 確認待ちにしてよい通し番号の幅(STATUS のビットマップ 8 バイト分)
+  const F_COMPLETE = 1, F_RESET = 2;
+  const put16 = (b, o, v) => { b[o] = (v >> 8) & 0xff; b[o + 1] = v & 0xff; };
+  const get16 = (b, o) => (b[o] << 8) | b[o + 1];
+  const snrToByte = s => (Number.isFinite(s) ? Math.max(-127, Math.min(127, Math.round(s * 2))) & 0xff : 0x80);
+  const byteToSnr = v => (v === 0x80 ? NaN : (v << 24 >> 24) / 2);
+
+  /** メッセージ + CRC-32 を L2_DATA バイトずつに分けたデータ部の配列(パケットヘッダは送るときに付ける) */
+  function l2Chunks(msg) {
+    const len = msg.length;
+    if (len < 1 || len > L2_MAX_MSG) throw new Error('length');
+    const stream = new Uint8Array(len + 4), c = crc32(msg);
+    stream.set(msg);
+    stream[len] = c >>> 24; stream[len + 1] = (c >>> 16) & 0xff; stream[len + 2] = (c >>> 8) & 0xff; stream[len + 3] = c & 0xff;
+    return Array.from({ length: Math.ceil((len + 4) / L2_DATA) }, (_, s) => stream.subarray(s * L2_DATA, (s + 1) * L2_DATA));
+  }
+  function l2Encode(p) {
+    let b;
+    if (p.type === T_DATA) {
+      b = new Uint8Array(L2_HDR + p.data.length);
+      put16(b, 5, p.seq); put16(b, 7, p.total); b.set(p.data, L2_HDR);
+    } else if (p.type === T_STATUS) {
+      const bm = p.bitmap || new Uint8Array(0);
+      b = new Uint8Array(13 + bm.length);
+      put16(b, 5, p.total); b[7] = p.flags; b[8] = snrToByte(p.snr);
+      b[9] = Math.min(255, p.heard); b[10] = Math.min(255, p.okn); put16(b, 11, p.base); b.set(bm, 13);
+    } else {
+      b = new Uint8Array(L2_MIN);
+      put16(b, 5, p.total);
+    }
+    b[0] = p.type; put16(b, 1, Math.min(0xffff, Math.ceil((p.rest || 0) / REST_UNIT))); put16(b, 3, p.id);
+    return b;
+  }
+  /** フレームの本文 → 双方向形式のパケット。形が不正なら null */
+  function l2Parse(b) {
+    if (b.length < L2_MIN) return null;
+    const type = b[0], rest = get16(b, 1) * REST_UNIT, id = get16(b, 3);
+    if (type === T_DATA) {
+      const seq = get16(b, 5), total = get16(b, 7);
+      if (b.length <= L2_HDR || total < 1 || seq >= total) return null;
+      return { type, rest, id, seq, total, data: b.slice(L2_HDR) };
+    }
+    const total = get16(b, 5);
+    if (total < 1) return null;
+    if (type === T_STATUS) {
+      const base = get16(b, 11);
+      if (b.length < 13 || b.length > 13 + SPAN / 8 || base > total) return null;
+      return { type, rest, id, total, flags: b[7], snr: byteToSnr(b[8]), heard: b[9], okn: b[10], base, bitmap: b.slice(13) };
+    }
+    if (type === T_POLL && b.length === L2_MIN) return { type, rest, id, total };
+    return null;
+  }
+
   /** フレームの本文(バージョン1ならパケット)→ 送信波形(Float32Array, 48kHz) */
   function buildFrame(bytes, modeIdx, profIdx, ver = VERSION) {
     const P = PROFILES[profIdx], mode = MODES[modeIdx], len = bytes.length, NSC = P.NSC;
@@ -693,6 +781,15 @@ const Modem = (() => {
       else { out[p * B + 2 * j] = w * r; out[p * B + 2 * j + 1] = w * i; }
     }
     return out;
+  }
+
+  /** 実効SNR(dB): サブキャリアごとの SNR を log2(1+SNR)(伝送容量)で平均し、同じ容量になる一様な SNR に直したもの。
+      周波数ごとの落ち込み(高域の減衰・残響のくし形の谷)があると、全体の SNR より低くなる。自動モードの判断に使う */
+  function effSnr(sc) {
+    if (!sc || !sc.length) return NaN;
+    let a = 0;
+    for (const v of sc) a += Math.log2(1 + 10 ** (v / 10));
+    return 10 * Math.log10(2 ** (a / sc.length) - 1);
   }
 
   /* ---------------- 受信: メッセージの組み立て ----------------
@@ -851,7 +948,7 @@ const Modem = (() => {
         hdrZ: new Float64Array(2 * P.NHDR * P.NSC), payZ: null, mode: -1, len: 0, ver: -1, S: 0,
         pts: [], merE: 0, merN: 0,
       };
-      this.onEvent({ type: 'sync', rho: c.bestRho, prof: c.prof });
+      this.onEvent({ type: 'sync', rho: c.bestRho, prof: c.prof, at: this.frameOf(s0) });
     }
 
     /** 位置 pos から速度 r で N 点を読み出し(sinc補間)、FFT して使用サブキャリアを返す */
@@ -986,10 +1083,10 @@ const Modem = (() => {
       const mode = hb[0] >> 6, len = ((hb[0] & 0x3f) << 4) | (hb[1] >> 4), ver = hb[1] & 0x0f;
       let reason = null;
       if (crc8([hb[0], hb[1]]) !== hb[2] || mode > 2 || len < 1) reason = 'ヘッダのCRC不一致';
-      else if (ver > VERSION) reason = `未対応のバージョン(v${ver})`;   // 本文の形式が分からないので読まない
-      else if (ver === 1 && len <= PKT_HDR) reason = 'ヘッダの長さが不正';
+      else if (ver > MAX_VER) reason = `未対応のバージョン(v${ver})`;   // 本文の形式が分からないので読まない
+      else if ((ver === 1 && len <= PKT_HDR) || (ver === LINK_VER && len < L2_MIN)) reason = 'ヘッダの長さが不正';
       if (reason) {
-        this.onEvent({ type: 'error', reason, ver: reason === 'ヘッダのCRC不一致' ? -1 : ver, ...this.stats() });
+        this.onEvent({ type: 'error', reason, ver: reason === 'ヘッダのCRC不一致' ? -1 : ver, at: this.frameOf(f.s0), ...this.stats() });
         this.endFrame();
         return;
       }
@@ -1010,11 +1107,13 @@ const Modem = (() => {
       const crcRx = (all[f.len] << 8) | all[f.len + 1], crcCalc = crc16(body);
       const st = this.stats(), crcOk = crcRx === crcCalc;
       const pkt = crcOk && f.ver === 1 ? parsePacket(body) : null;
-      const ok = crcOk && (f.ver === 0 || !!pkt);
+      const l2 = crcOk && f.ver === LINK_VER ? l2Parse(body) : null;   // 双方向形式は Link が扱う
+      const ok = crcOk && (f.ver === 0 || !!pkt || !!l2);
       const reason = !crcOk ? 'CRC-16不一致' : ok ? '' : 'パケットヘッダが不正';
       const end = f.pos - (P.WIN_OFF - P.W) * f.r;    // フレームの末尾(受信サンプル位置)
       this.onEvent({ ...st, type: 'frame', ok, reason, ver: f.ver, bytes: body, crcRx, crcCalc,
-        pkt: pkt && { id: pkt.id, seq: pkt.seq, total: pkt.total } });
+        at: this.frameOf(f.s0), endAt: this.frameOf(Math.round(end)),
+        pkt: pkt && { id: pkt.id, seq: pkt.seq, total: pkt.total }, l2 });
       if (ok && f.ver === 0) {                        // 旧形式: このフレームだけで1メッセージ(CRC-16 で検証済み)
         this.onEvent({ ...st, type: 'message', ok: true, ver: 0, total: 1, bytes: body, dur: (end - f.s0) / FS });
       } else if (pkt) {
@@ -1030,6 +1129,7 @@ const Modem = (() => {
       return {
         mode: f.mode, prof: f.prof, len: f.len, rho: f.rhoDet,
         snr: f.noiseP > 0 ? 10 * Math.log10(Math.max(f.sigP - f.noiseP, 1e-30) / f.noiseP) : NaN,
+        esnr: effSnr(f.snrSc),
         mer: f.merN ? -10 * Math.log10(f.merE / f.merN) : NaN,
         ppm: (f.eps + Receiver.rotToEps(f.P, f.cpe)) * 1e6,
         pts: Float32Array.from(f.pts), snrSc: f.snrSc, bitsPerSc: f.mode >= 0 ? MODES[f.mode].bits : 1,
@@ -1045,11 +1145,340 @@ const Modem = (() => {
     }
   }
 
+  /* ---------------- 双方向(半二重)リンク ----------------
+     1台の端末の「送る側」と「受ける側」の手順をまとめて受け持つ(DOM・Web Audio に依存しない)。
+     音は同時に1台しか出せないので、相手と交互に「番」を取って話す。
+       - 相手の番の終わり(フレームの「残り時間」で分かる)から TURN 後に、自分の番として送る
+       - 自分の番では、相手のデータへの受信確認(STATUS)と、自分のメッセージのデータ(または確認要求 POLL)を続けて送る
+       - データを受けた側は欠けた通し番号を STATUS で知らせ、送る側はそれだけを送り直す(選択再送)
+       - STATUS には受けたフレームの SNR を入れ、送る側はそれと欠落の数で次の変調モードを選ぶ(自動モード)
+       - 応答がなければ、乱数でずらした時刻に確認要求(POLL)を送り直す
+     使い方: host = { transmit(frames, at) → 送信開始時刻, onEvent(ev), rand(), newId() }
+       受信器のイベントを onRx(ev) に、現在時刻を tick(now) に渡す。
+       時刻はすべてサンプル数(48kHz)。受信サンプルのフレーム番号と送信の予約時刻は同じ時計で数える。 */
+  const LK = {
+    TURN: 0.6 * FS,        // 相手の番の終わりから自分が送り始めるまで。相手の自己受信ガード(GUARD_TAIL)より長くする
+    REPLY_WAIT: 2.0 * FS,  // 自分の番の終わりから相手の応答(同期)を待つ時間。過ぎたら確認要求を送る
+    JITTER: 0.8 * FS,      // 確認要求の時刻をずらす乱数の幅(× 応答のない回数 + 1)。2台が同時に送ったときに、また重ならないように
+    IDLE_GAP: 0.5 * FS,    // 残り時間を読めなかったフレームの後、この時間次の同期がなければ相手の番は終わり
+    INIT_QUIET: 0.8 * FS,  // 自分から話し始める前に、通信路が静かであるべき時間
+    BACKOFF: 0.5 * FS,     // 話し始めを遅らせる乱数の幅
+    GUARD_TAIL: 0.5 * FS,  // 自分の送信の後、聞こえた同期を自分の音として無視する時間
+    RX_TIMEOUT: 40 * FS,   // 受信中のメッセージがあるのに、相手からこの時間何も聞こえなければあきらめる
+    MAX_SILENT: 5,         // 相手がまったく応答しない番がこれだけ続いたら送信失敗
+    MAX_NOPROG: 6,         // STATUS は届くのに受信済みが増えない番がこれだけ続いたら送信失敗
+    MAX_RESET: 2,          // 組み立てたメッセージの CRC-32 が合わず、全部を送り直してもらう回数の上限
+    BURST: 8,              // 1回の番で送るデータパケットの上限
+    FIRST_BURST: 2,        // 自動モードで通信路の状態が分からないときの、最初の番の上限
+    LINK_TTL: 120 * FS,    // 前に知った SNR を、次のメッセージの最初のモード選びに使ってよい時間
+    DONE_KEEP: 300 * FS,   // 受信を終えたメッセージの ID を覚えておく時間(完了の STATUS を送り直すため)
+  };
+  /* 自動モード: 受信側が測った実効SNR(dB)のしきい値。index = モード。速いモードへ上げるときは HYST だけ余分に要る。
+     再送があるので「全部届く」値ではなく、送達確認までの時間が短くなる値にした(tools/sim.js での比較。docs/DESIGN.md 3.12) */
+  const MODE_SNR = [-Infinity, 7, 11], MODE_HYST = 0.5;
+  function snrMode(snr, cur) {
+    if (!Number.isFinite(snr)) return cur;
+    let m = 0;
+    for (let k = 1; k < MODES.length; k++) if (snr >= MODE_SNR[k] + (k > cur ? MODE_HYST : 0)) m = k;
+    return m;
+  }
+  const median = a => {
+    const s = a.filter(Number.isFinite).sort((x, y) => x - y), n = s.length;
+    return n ? (n & 1 ? s[n >> 1] : (s[n / 2 - 1] + s[n / 2]) / 2) : NaN;
+  };
+  const maxFrame = prof => frameSamples(L2_HDR + L2_DATA, 0, prof);   // 最も長いフレーム(堅牢・満杯のデータ)
+
+  class Link {
+    constructor(host) {
+      this.host = host;
+      this.rand = host.rand || Math.random;
+      this.respond = true;          // false: 受信(組み立て)だけ行い、何も送らない
+      this.reset();
+    }
+    reset() {
+      this.now = -Infinity; this.since = null;
+      this.tx = null; this.queue = []; this.rx = null; this.done = new Map(); this.owe = null;
+      this.myEnd = -Infinity; this.expect = false; this.wins = []; this.jit = 0; this.turnNo = 0;
+      this.peerSeen = -Infinity; this.peerEnd = -Infinity; this.turnEnd = -Infinity; this.inFrame = false; this.heard = [];
+      // 通信路の状態(シンボル長ごと。残響や動きへの強さが違うので、同じ部屋でも実効SNR が変わる)
+      //   peerQ[prof]: 相手が STATUS で知らせてきた実効SNR / hearQ[prof]: 自分が相手の音を聞いた実効SNR
+      this.peerProf = null; this.peerQ = PROFILES.map(() => null); this.hearQ = PROFILES.map(() => null);
+    }
+    emit(ev) { if (this.host.onEvent) this.host.onEvent(ev); }
+    /** フレーム番号 fr が自分の送信区間(+GUARD_TAIL)に入るか(自分の音を聞いたものは無視する) */
+    isOwn(fr) { return this.wins.some(([a, b]) => fr >= a && fr <= b); }
+    get busy() { return !!(this.tx || this.queue.length); }
+
+    /** メッセージを送る(順番待ちに入れる)。mode: 0〜2 か 'auto'、prof: シンボル長。戻り値は ID */
+    send(bytes, { mode = 'auto', prof = 0 } = {}) {
+      const chunks = l2Chunks(bytes);
+      const id = this.host.newId ? this.host.newId() : Math.floor(this.rand() * 65536);
+      this.queue.push({ id, bytes, chunks, total: chunks.length, auto: mode === 'auto', mode0: mode === 'auto' ? 1 : mode, prof, queuedAt: this.now });
+      return id;
+    }
+    /** 送信中・順番待ちのメッセージを取り消す */
+    abort(reason = '中止') {
+      const q = this.queue;
+      this.queue = [];
+      if (this.tx) this.txEnd(this.tx, false, reason);
+      for (const m of q) this.emit({ type: 'txfail', reason, id: m.id, len: m.bytes.length, total: m.total, acked: 0, rounds: 0, retrans: 0, modes: [], snr: NaN, dur: 0 });
+    }
+    /** 自分の送信を at で打ち切った(host が音を止めた) */
+    cut(at) {
+      if (this.myEnd <= at) return;
+      this.myEnd = at;
+      const w = this.wins[this.wins.length - 1];
+      if (w) w[1] = at + LK.GUARD_TAIL;
+    }
+
+    /* --- 受信器のイベント --- */
+    onRx(ev) {
+      if (ev.at !== undefined && this.isOwn(ev.at)) return;
+      if (ev.type === 'sync') {
+        this.inFrame = true;
+        this.peerSeen = Math.max(this.peerSeen, ev.at);
+      } else if (ev.type === 'error') {              // ヘッダを読めなかった
+        this.inFrame = false;
+        this.heardFrame(ev, false);
+        this.peerSeen = Math.max(this.peerSeen, ev.at);
+        // 前のフレームで知らされた番の中なら、終わりはもう分かっている。そうでなければ長さが分からないので、最も長いフレームが続くとみなす
+        if (ev.at >= this.turnEnd) this.peerEnd = Math.max(this.peerEnd, ev.at + maxFrame(ev.prof) + LK.IDLE_GAP);
+      } else if (ev.type === 'frame') {
+        this.inFrame = false;
+        this.heardFrame(ev, ev.ok);
+        this.peerSeen = Math.max(this.peerSeen, ev.endAt);
+        if (ev.l2) {
+          this.peerEnd = this.turnEnd = ev.endAt + ev.l2.rest;   // 相手の番の終わり(後のフレームを落としても分かる)
+          if (ev.l2.type === T_DATA) this.onData(ev.l2, ev);
+          else if (ev.l2.type === T_STATUS) this.onStatus(ev.l2);
+          else if (ev.l2.type === T_POLL) this.onPoll(ev.l2);
+        } else if (ev.at >= this.turnEnd) this.peerEnd = Math.max(this.peerEnd, ev.endAt + LK.IDLE_GAP);
+      }
+    }
+    heardFrame(ev, ok) {
+      this.heard.push({ snr: ev.esnr, ok });          // 自動モードの判断には実効SNRを使う
+      this.peerProf = ev.prof;
+      if (Number.isFinite(ev.esnr)) this.hearQ[ev.prof] = { snr: ev.esnr, at: this.now };
+      if (this.tx) this.tx.silent = 0;
+    }
+
+    /* --- 受ける側 --- */
+    onData(p, ev) {
+      if (this.tx && p.id === this.tx.id) return;                       // 自分のメッセージ(自分の音)
+      const d = this.done.get(p.id);
+      if (d && d.total === p.total) { this.owe = { id: p.id, total: p.total }; return; }   // 受信済み(完了の STATUS が届かず再送された)
+      let r = this.rx;
+      if (r && (r.id !== p.id || r.total !== p.total)) { this.rxFail(r, '次のメッセージが始まった'); r = null; }
+      if (!r) r = this.rx = { id: p.id, total: p.total, parts: new Array(p.total), got: 0, t0: ev.at, last: ev.endAt, turns: new Set(), dup: 0, resets: 0, reset: false };
+      r.last = ev.endAt;
+      r.turns.add(this.turnNo);
+      const dup = !!r.parts[p.seq];
+      if (dup) r.dup++; else { r.parts[p.seq] = p.data; r.got++; }
+      this.owe = { id: r.id, total: r.total };
+      this.emit({ type: 'packet', ver: LINK_VER, id: r.id, seq: p.seq, total: r.total, got: r.got, dup });
+      if (r.got === r.total) this.rxFinish(r, ev);
+    }
+    rxFinish(r, ev) {
+      let n = 0;
+      for (const d of r.parts) n += d.length;
+      const stream = new Uint8Array(n);
+      n = 0;
+      for (const d of r.parts) { stream.set(d, n); n += d.length; }
+      const len = stream.length - 4, bytes = stream.slice(0, Math.max(len, 0));
+      const crcRx = len >= 0 ? ((stream[len] << 24) | (stream[len + 1] << 16) | (stream[len + 2] << 8) | stream[len + 3]) >>> 0 : -1;
+      const crcCalc = crc32(bytes), ok = len >= 1 && crcRx === crcCalc;
+      const { mode, prof, rho, snr, mer, ppm, pts, snrSc, bitsPerSc } = ev;   // 品質の値は最後のパケットのもの
+      const info = { mode, prof, rho, snr, mer, ppm, pts, snrSc, bitsPerSc, ver: LINK_VER, id: r.id, total: r.total,
+        rounds: r.turns.size, dupes: r.dup, resets: r.resets, dur: (r.last - r.t0) / FS, crcRx, crcCalc };
+      if (!ok && r.resets < LK.MAX_RESET) {
+        // どれかのパケットが CRC-16 をすり抜けて壊れていた。どれかは分からないので、全部を捨てて送り直してもらう
+        r.resets++; r.reset = true; r.parts = new Array(r.total); r.got = 0;
+        this.emit({ ...info, type: 'rxreset' });
+        return;
+      }
+      this.rx = null;
+      this.done.set(r.id, { total: r.total, at: this.now, ok });
+      this.emit({ ...info, type: 'message', ok, bytes, len: bytes.length });
+    }
+    rxFail(r, reason) {
+      const missing = [];
+      for (let s = 0; s < r.total; s++) if (!r.parts[s]) missing.push(s);
+      if (this.rx === r) this.rx = null;
+      if (this.owe && this.owe.id === r.id) this.owe = null;
+      this.emit({ type: 'incomplete', ver: LINK_VER, id: r.id, total: r.total, got: r.got, missing, reason });
+    }
+    onPoll(p) {
+      if (this.tx && p.id === this.tx.id) return;
+      this.owe = { id: p.id, total: p.total };
+    }
+    /** 受信確認(STATUS)の内容。SNR などは相手の直前の番で聞いたフレームから求める */
+    statusFor(o) {
+      const d = this.done.get(o.id), r = this.rx && this.rx.id === o.id && this.rx.total === o.total ? this.rx : null;
+      let flags = 0, base = 0, bitmap = new Uint8Array(0);
+      if (d && d.total === o.total) { flags = d.ok ? F_COMPLETE : F_COMPLETE | F_RESET; base = o.total; }
+      else if (r) {
+        if (r.reset) { flags = F_RESET; r.reset = false; }
+        while (base < r.total && r.parts[base]) base++;
+        let hi = -1;
+        for (let s = Math.min(r.total, base + SPAN) - 1; s > base; s--) if (r.parts[s]) { hi = s; break; }
+        if (hi > base) {
+          bitmap = new Uint8Array(((hi - base) >> 3) + 1);
+          for (let s = base; s <= hi; s++) if (r.parts[s]) bitmap[(s - base) >> 3] |= 0x80 >> ((s - base) & 7);
+        }
+      }
+      // SNR は正しく読めたフレームの中央値(2台が同時に送って壊れたフレームの値は当てにならない)。読めたものがなければ全部から
+      const good = this.heard.filter(h => h.ok);
+      return { type: T_STATUS, id: o.id, total: o.total, flags, base, bitmap,
+        snr: median((good.length ? good : this.heard).map(h => h.snr)), heard: this.heard.length, okn: good.length };
+    }
+
+    /* --- 送る側 --- */
+    /** 最近(LINK_TTL 以内)の通信路の状態。なければ null */
+    linkQ(kind, prof) {
+      const q = (kind === 'peer' ? this.peerQ : this.hearQ)[prof];
+      return q && this.now - q.at < LK.LINK_TTL ? q : null;
+    }
+    /** 自動モードでシンボル長 prof のメッセージを始めるときのモード。相手が最近知らせてきた SNR があればそれで、
+        なければ自分が相手の音を聞いた SNR(端末の違いを見込んで 3dB 控えめ)で、どちらもなければ標準 */
+    initialMode(prof) {
+      const pq = this.linkQ('peer', prof), hq = this.linkQ('hear', prof);
+      return pq ? snrMode(pq.snr, 1) : hq ? snrMode(hq.snr - 3, 1) : 1;
+    }
+    startNext() {
+      const q = this.queue.shift();
+      const mode = q.auto ? this.initialMode(q.prof) : q.mode0;
+      this.tx = { ...q, mode, cold: q.auto && !this.linkQ('peer', q.prof), acked: new Uint8Array(q.total), nAcked: 0, base: 0, next: 0,
+        state: 'new', status: null, lastSent: [], rounds: 0, retrans: 0, silent: 0, noProg: 0, t0: null,
+        modes: new Set(), snr: NaN, backoff: this.rand() * LK.BACKOFF };
+      this.emit({ type: 'txstart', id: q.id, len: q.bytes.length, total: q.total, mode, auto: q.auto, prof: q.prof });
+    }
+    onStatus(p) {
+      const t = this.tx;
+      if (!t || t.state === 'new' || p.id !== t.id || p.total !== t.total) return;
+      t.status = p; t.snr = p.snr;
+      if (Number.isFinite(p.snr)) this.peerQ[t.prof] = { snr: p.snr, at: this.now };   // この番のデータ・確認要求のシンボル長での値
+      if (p.flags & F_COMPLETE) {
+        if (p.flags & F_RESET) this.txEnd(t, false, '受信側で組み立てたメッセージの CRC-32 が合わなかった');
+        else this.txEnd(t, true);
+        return;
+      }
+      const acked = new Uint8Array(t.total);
+      acked.fill(1, 0, Math.min(p.base, t.total));
+      for (let k = 0; k < p.bitmap.length * 8; k++) {
+        if ((p.bitmap[k >> 3] & (0x80 >> (k & 7))) && p.base + k < t.total) acked[p.base + k] = 1;
+      }
+      let n = 0;
+      for (const a of acked) n += a;
+      t.noProg = n > t.nAcked ? 0 : t.noProg + 1;
+      t.acked = acked; t.nAcked = n; t.base = p.base;
+      if (p.flags & F_RESET) { t.next = 0; t.noProg = 0; }   // 受信側が全部を捨てた: 最初から送り直す
+      const sent = t.lastSent, missing = sent.filter(s => !acked[s]), before = t.mode;
+      // 通信路のせいで欠けたとみなすのは、この STATUS が直前のデータの番への返事で、受信側が同期を取れたのに読めなかったフレームだけ。
+      // 同期すら取れなかったもの(2台が同時に送った・受信側が別のフレームを受けていた)や、確認要求への返事のときは SNR だけで選ぶ
+      const bad = t.lastWasData && !(p.flags & F_RESET) ? Math.min(missing.length, p.heard - p.okn) : 0;
+      if (t.auto) t.mode = this.adapt(t.mode, p.snr, bad, sent.length);
+      t.lastSent = [];                                // 同じ番の欠落を二度数えない
+      this.emit({ type: 'txstatus', id: t.id, acked: n, total: t.total, sent: sent.length, missing, snr: p.snr,
+        heard: p.heard, okn: p.okn, reset: !!(p.flags & F_RESET), mode: before, next: t.mode, auto: t.auto });
+      if (t.noProg >= LK.MAX_NOPROG) this.txEnd(t, false, '送り直しても届かない');
+    }
+    /** 自動モード: SNR で選んだモードを上限とし、直前の番で読めなかったパケットが多ければ1段下げる。
+        1つだけのとき(衝撃音などでも起きる)は下げないが、上げもしない */
+    adapt(cur, snr, lost, sent) {
+      const s = snrMode(snr, cur);
+      if (lost >= 2 && lost / sent > 0.25) return Math.min(s, Math.max(0, cur - 1));
+      if (lost > 0) return Math.min(s, cur);
+      return s;
+    }
+    pickBurst(t) {
+      const lim = t.cold && t.rounds === 0 ? LK.FIRST_BURST : LK.BURST, out = [];
+      for (let s = t.base; s < t.next && out.length < lim; s++) if (!t.acked[s]) out.push(s);   // 欠けたものを先に
+      t.retrans += out.length;
+      while (out.length < lim && t.next < t.total && t.next < t.base + SPAN) out.push(t.next++);
+      return out;
+    }
+    txEnd(t, ok, reason) {
+      if (this.tx === t) { this.tx = null; this.expect = false; }
+      const ev = { id: t.id, len: t.bytes.length, total: t.total, acked: ok ? t.total : t.nAcked, rounds: t.rounds, retrans: t.retrans,
+        modes: [...t.modes].sort(), snr: t.snr, dur: t.t0 === null ? 0 : (this.now - t.t0) / FS };
+      this.emit(ok ? { ...ev, type: 'delivered' } : { ...ev, type: 'txfail', reason });
+    }
+
+    /* --- 番の管理 --- */
+    tick(now) {
+      this.now = now;
+      if (this.since === null) this.since = now;
+      // 相手が何か送ってきている間(読めないフレームや確認要求も含む)は、受信中のメッセージを捨てない
+      if (this.rx && now > Math.max(this.rx.last, this.peerSeen) + LK.RX_TIMEOUT) this.rxFail(this.rx, '時間切れ(相手から何も届かない)');
+      for (const [id, d] of this.done) if (now - d.at > LK.DONE_KEEP) this.done.delete(id);
+      if (this.wins.length > 8) this.wins = this.wins.filter(w => w[1] > now - 10 * FS);
+      if (!this.respond || now < this.myEnd || this.inFrame) return;
+      const peerSpoke = this.peerSeen > this.myEnd;
+      // 受信中のメッセージがあり、相手の番でフレームを聞いた(読めなかったものも含む)なら、受信確認を返す
+      if (this.rx && peerSpoke && this.heard.length && !this.owe) this.owe = { id: this.rx.id, total: this.rx.total };
+      if (!this.tx && this.queue.length) this.startNext();
+      const t = this.tx;
+      if (!t && !this.owe) return;
+      let at;
+      if (peerSpoke) at = this.peerEnd + LK.TURN;                         // 相手の番が終わってから
+      else if (this.expect) at = this.myEnd + LK.REPLY_WAIT + this.jit;   // 応答がない: 確認要求を送り直す
+      else at = Math.max(this.myEnd + LK.GUARD_TAIL, this.peerEnd, this.since) + LK.INIT_QUIET;   // 自分から話し始める
+      if (t && t.state === 'new') at = Math.max(at, Math.max(t.queuedAt, this.since) + t.backoff);
+      if (now < at) return;
+      if (t && this.expect && !peerSpoke && ++t.silent > LK.MAX_SILENT) {
+        this.txEnd(t, false, '相手から応答がない');
+        if (!this.owe) return;
+      }
+      this.takeTurn(now);
+    }
+    takeTurn(now) {
+      const t = this.tx, frames = [];
+      if (this.owe) frames.push({ kind: 'status', p: this.statusFor(this.owe), mode: 0, prof: this.peerProf ?? (t ? t.prof : 0) });
+      let sent = null;
+      if (t) {
+        const seqs = t.state === 'new' || t.status ? this.pickBurst(t) : [];
+        if (seqs.length) {
+          sent = seqs;
+          for (const s of seqs) frames.push({ kind: 'data', seq: s, mode: t.mode, prof: t.prof,
+            p: { type: T_DATA, id: t.id, seq: s, total: t.total, data: t.chunks[s] } });
+        } else frames.push({ kind: 'poll', mode: 0, prof: t.prof, p: { type: T_POLL, id: t.id, total: t.total } });
+      }
+      // 各フレームに「この番の残り時間」を入れる(本文の長さは残り時間の値によらない)
+      let rest = 0;
+      for (let i = frames.length - 1; i >= 0; i--) {
+        frames[i].p.rest = rest;
+        rest += frameSamples(l2Encode(frames[i].p).length, frames[i].mode, frames[i].prof) + PKT_GAP;
+      }
+      const out = frames.map(f => ({ bytes: l2Encode(f.p), mode: f.mode, prof: f.prof, kind: f.kind, seq: f.seq }));
+      const start = this.host.transmit(out, now);
+      this.myEnd = start + rest - PKT_GAP;
+      this.wins.push([start - 0.1 * FS, this.myEnd + LK.GUARD_TAIL]);
+      const status = frames[0].kind === 'status' ? frames[0].p : null;
+      this.expect = !!t; this.owe = null; this.heard = []; this.turnNo++;
+      this.jit = this.rand() * LK.JITTER * (1 + (t ? t.silent : 0));
+      if (t) {
+        if (t.state === 'new') { t.state = 'sent'; t.t0 = start; }
+        t.status = null; t.rounds++; t.lastWasData = !!sent;
+        if (sent) { t.lastSent = sent; t.modes.add(t.mode); }
+      }
+      this.emit({ type: 'turn', start, end: this.myEnd, status, id: t ? t.id : null, data: sent || [], poll: !!t && !sent,
+        mode: t ? t.mode : 0, acked: t ? t.nAcked : 0, total: t ? t.total : 0, rx: this.rx && { got: this.rx.got, total: this.rx.total } });
+    }
+  }
+  /** 双方向で len バイトを送るときの目安の時間(サンプル数)。欠落なし、通信路の状態が分かっている前提 */
+  function linkSamples(len, modeIdx, profIdx) {
+    const n = Math.ceil((len + 4) / L2_DATA), turns = Math.ceil(n / LK.BURST), last = len + 4 - (n - 1) * L2_DATA;
+    const data = (n - 1) * frameSamples(L2_HDR + L2_DATA, modeIdx, profIdx) + frameSamples(L2_HDR + last, modeIdx, profIdx) + (n - turns) * PKT_GAP;
+    return data + turns * (2 * LK.TURN + frameSamples(14, 0, profIdx));
+  }
+
   return {
     FS, L, GAP, F0, F1, MAX_LEN, MODES, PROFILES,
-    VERSION, PKT_HDR, PKT_DATA, PKT_GAP, MAX_PKTS, MAX_MSG,
+    VERSION, LINK_VER, MAX_VER, PKT_HDR, PKT_DATA, PKT_GAP, MAX_PKTS, MAX_MSG,
+    L2_HDR, L2_DATA, L2_MAX_MSG, T_DATA, T_STATUS, T_POLL, LK, MODE_SNR, MODE_HYST, SPAN,
     buildFrame, frameSamples, packetize, parsePacket, messagePackets, messageSamples,
-    Receiver, crc8, crc16, crc32,
+    l2Chunks, l2Encode, l2Parse, snrMode, linkSamples,
+    Receiver, Link, crc8, crc16, crc32, effSnr,
     scFreq: (prof, j) => (PROFILES[prof].K0 + j) * PROFILES[prof].DF,
   };
 })();
@@ -1092,10 +1521,10 @@ const DB_MIN = -140, DB_MAX = -10;       // スペクトル縦軸
 /* ---------- DOM ---------- */
 const $ = id => document.getElementById(id);
 const els = {
-  txText: $('txText'), txInfo: $('txInfo'), sendBtn: $('sendBtn'), txBar: $('txBar'), txState: $('txState'),
+  txText: $('txText'), txInfo: $('txInfo'), sendBtn: $('sendBtn'), txBar: $('txBar'), txState: $('txState'), linkInfo: $('linkInfo'),
   rxBtn: $('rxBtn'), rxStatus: $('rxStatus'), rxBar: $('rxBar'), micInfo: $('micInfo'),
-  profs: $('profs'), modes: $('modes'), vol: $('vol'), volVal: $('volVal'), thr: $('thr'), thrVal: $('thrVal'),
-  selfRx: $('selfRx'), digiLoop: $('digiLoop'), phyInfo: $('phyInfo'),
+  links: $('links'), profs: $('profs'), modes: $('modes'), vol: $('vol'), volVal: $('volVal'), thr: $('thr'), thrVal: $('thrVal'),
+  selfRx: $('selfRx'), digiLoop: $('digiLoop'), selfRxRow: $('selfRxRow'), digiLoopRow: $('digiLoopRow'), phyInfo: $('phyInfo'),
   spec: $('spec'), wf: $('wf'), wfLabels: $('wfLabels'),
   lvlBar: $('lvlBar'), lvlVal: $('lvlVal'), rhoBar: $('rhoBar'), rhoVal: $('rhoVal'), rhoThr: $('rhoThr'),
   constel: $('constel'), scsnr: $('scsnr'), stats: $('stats'),
@@ -1103,20 +1532,31 @@ const els = {
 };
 
 /* ---------- 設定値 ---------- */
-const cfg = { prof: 0, mode: 1, volume: 0.5, thr: 0.45, selfRx: true, digiLoop: false };
+// duplex: 双方向(半二重)で送る / mode: 'auto' か 0〜2(片方向では 'auto' は標準として扱う)
+const cfg = { duplex: true, prof: 0, mode: 'auto', volume: 0.5, thr: 0.45, selfRx: true, digiLoop: false };
+const oneWayMode = () => (cfg.mode === 'auto' ? 1 : cfg.mode);
 
 /* ---------- オーディオ状態 ---------- */
 const S = {
   ctx: null, ready: null, txOut: null, rxIn: null, analyser: null, sink: null, cap: null, capKind: '',
   mic: null, micSrc: null, listening: false, loopConnected: false,
-  sending: null, txGuard: { from: -1, to: -1 },
+  sending: null, txGuard: { from: -1, to: -1 }, dtx: null, linkPlayer: null,
   spec: null, noiseFloor: 0, level: 0, rhoDisp: 0, quality: null, rxInfo: '', rxMsg: null,
 };
 
-/* ---------- 受信器 ---------- */
+/* ---------- 受信器と双方向リンク ---------- */
 const receiver = new Modem.Receiver(onRxEvent);
-// 自己受信OFFのとき、自分の送信区間(+残響0.5秒)に見つかった同期は無視する
-receiver.isGuarded = fr => !cfg.selfRx && fr >= S.txGuard.from && fr <= S.txGuard.to;
+const link = new Modem.Link({
+  transmit: linkTransmit, onEvent: onLinkEvent,
+  newId: () => crypto.getRandomValues(new Uint16Array(1))[0],
+});
+// 双方向の送信区間(+0.5秒)は常に、片方向の送信区間は自己受信OFFのとき、見つかった同期を自分の音として無視する
+receiver.isGuarded = fr => link.isOwn(fr) || ((cfg.duplex || !cfg.selfRx) && fr >= S.txGuard.from && fr <= S.txGuard.to);
+/** 受信サンプルを受信器に渡し、リンクの時計を進める */
+function feedRx(data, frame) {
+  receiver.push(data, frame);
+  link.tick(receiver.frameOf(receiver.wpos));
+}
 
 /* ==========================================================================
  *  オーディオグラフ
@@ -1142,12 +1582,12 @@ function ensureAudio() {
       const node = new AudioWorkletNode(ctx, 'modem-capture', {
         numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], channelCount: 1, channelCountMode: 'explicit',
       });
-      node.port.onmessage = e => { if (S.listening) receiver.push(e.data.data, e.data.frame); };
+      node.port.onmessage = e => { if (S.listening) feedRx(e.data.data, e.data.frame); };
       S.cap = node; S.capKind = 'AudioWorklet';
     } catch (e) {                                   // フォールバック(旧API)
       const node = ctx.createScriptProcessor(2048, 1, 1);
       node.onaudioprocess = ev => {
-        if (S.listening) receiver.push(new Float32Array(ev.inputBuffer.getChannelData(0)), Math.round(ev.playbackTime * ctx.sampleRate));
+        if (S.listening) feedRx(new Float32Array(ev.inputBuffer.getChannelData(0)), Math.round(ev.playbackTime * ctx.sampleRate));
       };
       S.cap = node; S.capKind = 'ScriptProcessor';
     }
@@ -1159,81 +1599,131 @@ function ensureAudio() {
   return S.ready.then(async ctx => { await ctx.resume(); return ctx; });
 }
 function setCapture(active) { if (S.cap && S.cap.port) S.cap.port.postMessage({ active }); }
+const digiLoopOn = () => cfg.digiLoop && !cfg.duplex;   // 双方向では使わない(相手がいないと応答が来ない)
 function applyDigitalLoop() {
   if (!S.ctx) return;
-  if (cfg.digiLoop && !S.loopConnected) { S.txOut.connect(S.rxIn); S.loopConnected = true; }
-  if (!cfg.digiLoop && S.loopConnected) { S.txOut.disconnect(S.rxIn); S.loopConnected = false; }
+  if (digiLoopOn() && !S.loopConnected) { S.txOut.connect(S.rxIn); S.loopConnected = true; }
+  if (!digiLoopOn() && S.loopConnected) { S.txOut.disconnect(S.rxIn); S.loopConnected = false; }
 }
 
 /* ==========================================================================
- *  送信: メッセージをパケットに分け(Modem.packetize)、1パケット = 1フレームずつ
- *  Modem.buildFrame で波形を作って AudioBufferSource で順に再生する。
+ *  フレーム列の再生: specs = [{ bytes, mode, prof, ver }] を、フレーム番号 f0 から
+ *  Modem.PKT_GAP サンプルの無音をはさんで順に AudioBufferSource で鳴らす。
  *  長いメッセージでも全体の波形をまとめて作らないよう、再生予定が TX_AHEAD 秒先まで
- *  埋まる分だけ作って予約する(パケット間は Modem.PKT_GAP サンプルの無音)。
+ *  埋まる分だけ Modem.buildFrame で作って予約する。
  * ========================================================================== */
 const TX_AHEAD = 8;                      // 何秒先まで予約しておくか(満杯のパケットは最長で約3秒)
-async function sendText() {
-  if (S.sending) { abortSend(); return; }
-  const text = els.txText.value;
-  const msg = new TextEncoder().encode(text);
-  if (msg.length < 1 || msg.length > Modem.MAX_MSG) return;
-  const ctx = await ensureAudio();
-  const mode = Modem.MODES[cfg.mode], prof = Modem.PROFILES[cfg.prof];
-  const id = crypto.getRandomValues(new Uint16Array(1))[0];      // メッセージID(送信ごとに乱数)
-  const pkts = Modem.packetize(msg, id);
-  const total = Modem.messageSamples(msg.length, cfg.mode, cfg.prof), sr = ctx.sampleRate;
-  const env = ctx.createGain();
+function playFrames(specs, f0, onDone) {
+  const env = S.ctx.createGain();
   env.connect(S.txOut);
-  const f0 = Math.round((ctx.currentTime + 0.1) * sr);        // 再生位置はサンプル単位(整数)で管理する
-  S.txGuard = { from: f0 - 4800, to: f0 + total + 24000 };
-  const s = S.sending = {
-    env, pkts, mode: cfg.mode, prof: cfg.prof, id, next: 0, at: f0, srcs: new Set(),
-    start: f0 / sr, end: (f0 + total) / sr,
-    pktDur: (Modem.frameSamples(Modem.PKT_HDR + Modem.PKT_DATA, cfg.mode, cfg.prof) + Modem.PKT_GAP) / sr,
-  };
-  pumpSend(s);
-  s.timer = setInterval(() => pumpSend(s), 500);              // onended が遅れたときの保険
-  updateSendUi();
-  const dur = total / sr;
-  log('tx', text, `${prof.name}・${mode.name}(${mode.mod} r=${mode.rate})/ ${msg.length} バイト / ` +
-    `${pkts.length} パケット(ID ${hex4(id)})/ ${dur.toFixed(2)} 秒 / 実効 ${Math.round(msg.length * 8 / dur)} bps`);
+  const len = specs.reduce((a, f) => a + Modem.frameSamples(f.bytes.length, f.mode, f.prof), 0) + Modem.PKT_GAP * (specs.length - 1);
+  const p = { specs, env, next: 0, at: f0, start: f0, end: f0 + len, srcs: new Set(), onDone, done: false };
+  pumpPlayer(p);
+  p.timer = setInterval(() => pumpPlayer(p), 500);            // onended が遅れたときの保険
+  return p;
 }
-/** 再生予定が TX_AHEAD 秒先まで埋まるように、次のパケットの波形を作って予約する */
-function pumpSend(s) {
-  if (S.sending !== s) return;
+/** 再生予定が TX_AHEAD 秒先まで埋まるように、次のフレームの波形を作って予約する */
+function pumpPlayer(p) {
+  if (p.done) return;
   const ctx = S.ctx, sr = ctx.sampleRate;
-  while (s.next < s.pkts.length && s.at / sr < ctx.currentTime + TX_AHEAD) {
-    const samples = Modem.buildFrame(s.pkts[s.next], s.mode, s.prof);
+  while (p.next < p.specs.length && p.at / sr < ctx.currentTime + TX_AHEAD) {
+    const f = p.specs[p.next], samples = Modem.buildFrame(f.bytes, f.mode, f.prof, f.ver);
     const buf = ctx.createBuffer(1, samples.length, sr);
     buf.copyToChannel(samples, 0);
     const src = ctx.createBufferSource();
     src.buffer = buf;
-    src.connect(s.env);
-    src.start(s.at / sr);
-    s.srcs.add(src);
-    const last = s.next === s.pkts.length - 1;
+    src.connect(p.env);
+    src.start(p.at / sr);
+    p.srcs.add(src);
+    const last = p.next === p.specs.length - 1;
     src.onended = () => {
-      s.srcs.delete(src); src.disconnect();
-      if (last) finishSend(s); else pumpSend(s);
+      p.srcs.delete(src); src.disconnect();
+      if (last) endPlayer(p); else pumpPlayer(p);
     };
-    s.at += samples.length + Modem.PKT_GAP;
-    s.next++;
+    p.at += samples.length + Modem.PKT_GAP;
+    p.next++;
   }
 }
-function finishSend(s) {
-  clearInterval(s.timer);
-  setTimeout(() => s.env.disconnect(), 100);
-  if (S.sending === s) { S.sending = null; updateSendUi(); }
+function endPlayer(p) {
+  if (p.done) return;
+  p.done = true;
+  clearInterval(p.timer);
+  setTimeout(() => p.env.disconnect(), 100);
+  if (p.onDone) p.onDone();
+}
+/** 再生を止める(10msでフェードアウトし、予約済みで未再生のフレームも止める)。止まる時刻(フレーム番号)を返す */
+function stopPlayer(p) {
+  const now = S.ctx.currentTime;
+  if (!p.done) {
+    p.env.gain.setValueAtTime(p.env.gain.value, now);
+    p.env.gain.linearRampToValueAtTime(0, now + 0.01);
+    for (const src of p.srcs) { src.onended = null; src.stop(now + 0.02); }
+    p.onDone = null;
+    endPlayer(p);
+  }
+  return Math.round((now + 0.02) * S.ctx.sampleRate);
+}
+
+/* ==========================================================================
+ *  送信
+ *    片方向: メッセージをパケットに分け(Modem.packetize、形式 v1)、全部を続けて鳴らす
+ *    双方向: Modem.Link に渡す。Link が相手と番を交代しながら、データ・受信確認・確認要求を
+ *            linkTransmit() で鳴らし、欠けたパケットの再送とモードの切り替えを行う(形式 v2)
+ * ========================================================================== */
+async function sendText() {
+  if (S.sending || S.dtx) { abortSend(); return; }
+  const text = els.txText.value;
+  const msg = new TextEncoder().encode(text);
+  if (msg.length < 1 || msg.length > (cfg.duplex ? Modem.L2_MAX_MSG : Modem.MAX_MSG)) return;
+  if (cfg.duplex) { sendDuplex(text, msg); return; }
+  const ctx = await ensureAudio();
+  const mi = oneWayMode(), mode = Modem.MODES[mi], prof = Modem.PROFILES[cfg.prof];
+  const id = crypto.getRandomValues(new Uint16Array(1))[0];      // メッセージID(送信ごとに乱数)
+  const pkts = Modem.packetize(msg, id);
+  const total = Modem.messageSamples(msg.length, mi, cfg.prof), sr = ctx.sampleRate;
+  const f0 = Math.round((ctx.currentTime + 0.1) * sr);        // 再生位置はサンプル単位(整数)で管理する
+  S.txGuard = { from: f0 - 4800, to: f0 + total + 24000 };
+  const s = S.sending = {
+    pkts, id, start: f0 / sr, end: (f0 + total) / sr,
+    pktDur: (Modem.frameSamples(Modem.PKT_HDR + Modem.PKT_DATA, mi, cfg.prof) + Modem.PKT_GAP) / sr,
+  };
+  s.player = playFrames(pkts.map(p => ({ bytes: p, mode: mi, prof: cfg.prof, ver: Modem.VERSION })), f0, () => {
+    if (S.sending === s) { S.sending = null; updateSendUi(); }
+  });
+  updateSendUi();
+  const dur = total / sr;
+  log('tx', text, `片方向・${prof.name}・${mode.name}(${mode.mod} r=${mode.rate})/ ${msg.length} バイト / ` +
+    `${pkts.length} パケット(ID ${hex4(id)})/ ${dur.toFixed(2)} 秒 / 実効 ${Math.round(msg.length * 8 / dur)} bps`);
+}
+/** 双方向: 応答を聞くためにマイクを開いてから、Link の順番待ちに入れる */
+async function sendDuplex(text, msg) {
+  if (!S.listening) await startListening();
+  if (!S.listening) { log('txerr', '送信できません', '双方向では相手の応答を聞くためにマイクが必要です'); return; }
+  const id = link.send(msg, { mode: cfg.mode, prof: cfg.prof });
+  S.dtx = { id, text, len: msg.length, total: Math.ceil((msg.length + 4) / Modem.L2_DATA), acked: 0, state: '送信待ち(通信路が空くのを待っています)', mode: null, t0: performance.now() };
+  updateSendUi();
+}
+const ABORTED = '送信を中止した';
+/** Link からの送信依頼。at(フレーム番号)以降のなるべく早い時刻から鳴らし、開始時刻を返す */
+function linkTransmit(frames, at) {
+  const ctx = S.ctx;
+  const f0 = Math.max(Math.ceil(at), Math.ceil((ctx.currentTime + 0.05) * ctx.sampleRate));
+  if (S.linkPlayer) stopPlayer(S.linkPlayer);       // 前の番が残っていることはないはずだが念のため
+  const p = S.linkPlayer = playFrames(frames.map(f => ({ ...f, ver: Modem.LINK_VER })), f0, () => { if (S.linkPlayer === p) S.linkPlayer = null; });
+  return f0;
 }
 function abortSend() {
+  if (S.dtx) {                                     // 双方向: 鳴っている番を止め、メッセージを取り消す
+    if (S.linkPlayer) { link.cut(stopPlayer(S.linkPlayer)); S.linkPlayer = null; }
+    link.abort(ABORTED);
+    return;
+  }
   const s = S.sending;
   if (!s) return;
   const now = S.ctx.currentTime;
-  s.env.gain.setValueAtTime(s.env.gain.value, now);
-  s.env.gain.linearRampToValueAtTime(0, now + 0.01);     // 10msでフェードアウト(クリック防止)
-  for (const src of s.srcs) { src.onended = null; src.stop(now + 0.02); }   // 予約済みで未再生のパケットも止める
-  S.txGuard.to = Math.round((now + 0.02) * S.ctx.sampleRate) + 24000;
-  finishSend(s);
+  S.txGuard.to = stopPlayer(s.player) + 24000;
+  S.sending = null;
+  updateSendUi();
   log('info', '送信を中止しました', `${txPacketNo(s, now)} / ${s.pkts.length} パケット目で中止`);
 }
 /** 時刻 t に再生中のパケット番号(1始まり)。最後以外のパケットはすべて同じ長さ */
@@ -1257,7 +1747,7 @@ async function startListening() {
         video: false,
       });
     } catch (e) {
-      if (!cfg.digiLoop) { log('err', 'マイクを開けませんでした', `${e.name || ''} ${e.message || e}`); return; }
+      if (!digiLoopOn()) { log('err', 'マイクを開けませんでした', `${e.name || ''} ${e.message || e}`); return; }
       log('info', 'マイクなしで開始(デジタルループバックのみ受信)', `${e.name || ''} ${e.message || e}`);
     }
     if (stream) {
@@ -1272,6 +1762,8 @@ async function startListening() {
     }
     receiver.reset();
     receiver.threshold = cfg.thr;
+    link.reset();
+    link.respond = cfg.duplex;
     S.rxMsg = null;
     S.noiseFloor = 0;                                // 背景ノイズの推定をやり直す
     S.listening = true;
@@ -1284,6 +1776,9 @@ async function startListening() {
   }
 }
 function stopListening() {
+  if (S.dtx) abortSend();                          // 双方向の送信は応答が聞けなくなるので取り消す
+  if (S.linkPlayer) { stopPlayer(S.linkPlayer); S.linkPlayer = null; }
+  link.reset();
   S.listening = false;
   setCapture(false);
   if (S.micSrc) { S.micSrc.disconnect(); S.micSrc = null; }
@@ -1300,6 +1795,7 @@ function stopListening() {
  *  受信イベント処理
  * ========================================================================== */
 function onRxEvent(ev) {
+  link.onRx(ev);                                    // 双方向の形式(v2)のフレームはリンクが処理する(結果は onLinkEvent)
   switch (ev.type) {
     case 'rho':                                     // 約85ms毎の相関最大値(メーター用)
       S.rhoDisp = Math.max(S.rhoDisp, ev.value);
@@ -1319,10 +1815,26 @@ function onRxEvent(ev) {
       showQuality(ev);
       if (!ev.ok) {
         const why = ev.reason === 'CRC-16不一致' ? `CRC-16不一致(受信 ${hex4(ev.crcRx)} / 計算 ${hex4(ev.crcCalc)})` : ev.reason;
-        log('err', '受信エラー', `${why}・${S.rxMsg ? `パケット受信中(${S.rxMsg.got}/${S.rxMsg.total})・` : ''}${qualityText(ev)}`);
+        const arq = ev.ver === Modem.LINK_VER && link.respond ? '双方向のフレーム(データなら再送を要求します)・' : '';
+        log('err', '受信エラー', `${why}・${arq}${S.rxMsg ? `パケット受信中(${S.rxMsg.got}/${S.rxMsg.total})・` : ''}${qualityText(ev)}`);
         flashRx('受信エラー', 'error');
+      } else if (ev.l2 && ev.l2.type !== Modem.T_DATA) {
+        flashRx(ev.l2.type === Modem.T_STATUS ? '受信確認を受信' : '確認要求を受信', 'data');
       }
       break;
+    case 'packet': case 'message': case 'incomplete':
+      onMessageEvent(ev);
+      break;
+    case 'error':
+      showQuality(ev);
+      log('err', '受信エラー', `${ev.reason}・${Modem.PROFILES[ev.prof].name}・同期相関 ${ev.rho.toFixed(2)}・SNR ${fmtSnr(ev.snr)} dB`);
+      flashRx('受信エラー', 'error');
+      break;
+  }
+}
+/** メッセージ単位の受信イベント(形式 v1 は受信器の Assembler、v2 は Link から) */
+function onMessageEvent(ev) {
+  switch (ev.type) {
     case 'packet':
       S.rxMsg = ev;
       setRxStatus(`受信中 パケット ${ev.got}/${ev.total}(ID ${hex4(ev.id)})`, 'data');
@@ -1354,10 +1866,75 @@ function onRxEvent(ev) {
       flashRx('受信エラー', 'error');
       break;
     }
-    case 'error':
-      showQuality(ev);
-      log('err', '受信エラー', `${ev.reason}・${Modem.PROFILES[ev.prof].name}・同期相関 ${ev.rho.toFixed(2)}・SNR ${fmtSnr(ev.snr)} dB`);
-      flashRx('受信エラー', 'error');
+  }
+}
+
+/* ==========================================================================
+ *  双方向リンクのイベント(受信側の 'packet' / 'message' / 'incomplete' と、送信側の進み具合)
+ * ========================================================================== */
+const seqList = a => a.slice(0, 20).map(s => s + 1).join(', ') + (a.length > 20 ? ' …' : '');
+/** STATUS の内容から、受信済みの最大番号より前で欠けている通し番号 */
+function statusMissing(st) {
+  let hi = st.base - 1;
+  const has = s => s < st.base || (st.bitmap[(s - st.base) >> 3] & (0x80 >> ((s - st.base) & 7)));
+  for (let k = 0; k < st.bitmap.length * 8; k++) if (has(st.base + k)) hi = st.base + k;
+  const out = [];
+  for (let s = st.base; s < hi; s++) if (!has(s)) out.push(s);
+  return out;
+}
+function onLinkEvent(ev) {
+  const d = S.dtx, mine = d && ev.id === d.id, MN = i => Modem.MODES[i].name;
+  switch (ev.type) {
+    case 'packet': case 'message': case 'incomplete':
+      onMessageEvent(ev);
+      break;
+    case 'rxreset':
+      log('err', '受信エラー', `CRC-32不一致(受信 ${hex8(ev.crcRx)} / 計算 ${hex8(ev.crcCalc)})・全パケットの再送を要求します・ID ${hex4(ev.id)}`);
+      break;
+    case 'txstart':
+      if (!mine) break;
+      d.mode = ev.mode;
+      d.state = '送信開始';
+      log('tx', d.text, `双方向・${Modem.PROFILES[ev.prof].name}・${ev.auto ? `自動(${MN(ev.mode)}から)` : MN(ev.mode)}/ ` +
+        `${ev.len} バイト / ${ev.total} パケット(ID ${hex4(ev.id)})`);
+      break;
+    case 'turn': {                                  // 自分の番で送ったもの
+      if (ev.status) {
+        const miss = statusMissing(ev.status);
+        if (miss.length) log('info', `再送を要求しました(${seqList(miss)} 番目)`,
+          `ID ${hex4(ev.status.id)}・受信済み ${ev.rx ? ev.rx.got : '?'} / ${ev.status.total} パケット・相手のフレームの実効SNR ${fmtSnr(ev.status.snr)} dB`);
+        setRxStatus('受信確認を送信中', 'sync');
+      }
+      if (mine) {
+        d.mode = ev.mode; d.turnEnd = ev.end;
+        d.state = ev.poll ? '確認要求を送信中' : `送信中(パケット ${seqList(ev.data)})`;
+      }
+      break;
+    }
+    case 'txstatus':                                // 相手からの受信確認
+      if (!mine) break;
+      d.acked = ev.acked; d.snr = ev.snr; d.mode = ev.next; d.turnEnd = null;
+      d.state = '受信確認を受信';
+      if (ev.missing.length || ev.reset || ev.mode !== ev.next) {
+        log('info', ev.reset ? '相手が全パケットの再送を要求(CRC-32不一致)'
+          : ev.missing.length ? `再送要求を受信(${seqList(ev.missing)} 番目)` : 'モードを変更',
+        `相手の実効SNR ${fmtSnr(ev.snr)} dB・確認済み ${ev.acked}/${ev.total} パケット` +
+          (ev.mode !== ev.next ? `・${MN(ev.mode)} → ${MN(ev.next)}` : '') + (ev.auto ? '(自動)' : ''));
+      }
+      break;
+    case 'delivered':
+      if (mine) S.dtx = null;
+      log('ack', '送達確認: 相手が全文を受信しました', `ID ${hex4(ev.id)}・${ev.len} バイト / ${ev.total} パケット・${ev.dur.toFixed(2)} 秒・` +
+        `実効 ${Math.round(ev.len * 8 / Math.max(ev.dur, 1e-3))} bps・送信 ${ev.rounds} 回・再送 ${ev.retrans} パケット・` +
+        `モード ${ev.modes.map(MN).join(' / ')}・相手の実効SNR ${fmtSnr(ev.snr)} dB`);
+      updateSendUi();
+      break;
+    case 'txfail':
+      if (mine) S.dtx = null;
+      if (ev.reason === ABORTED) log('info', '送信を中止しました', `確認済み ${ev.acked}/${ev.total} パケット・ID ${hex4(ev.id)}`);
+      else log('txerr', '送信失敗', `${ev.reason}・確認済み ${ev.acked}/${ev.total} パケット・ID ${hex4(ev.id)}・送信 ${ev.rounds} 回` +
+        (/応答/.test(ev.reason) ? '(相手が「受信開始」しているか、通信方式が双方向か確かめてください)' : ''));
+      updateSendUi();
       break;
   }
 }
@@ -1377,9 +1954,11 @@ function qualityText(ev) {
 }
 /** メッセージ単位の説明(品質の値は最後のパケットのもの) */
 function messageText(ev) {
-  const pk = ev.ver === 0 ? '' : `${ev.total} パケット(ID ${hex4(ev.id)})/ `;
+  const dx = ev.ver === Modem.LINK_VER;
+  const pk = ev.ver === 0 ? '' : `${dx ? '双方向・' : ''}${ev.total} パケット(ID ${hex4(ev.id)})/ `;
   const rate = ev.dur > 0 ? ` / ${ev.dur.toFixed(2)} 秒・実効 ${Math.round(ev.len * 8 / ev.dur)} bps` : '';
-  return `${pk}${qualityText(ev)}${rate}`;
+  const arq = dx ? ` / データを受けた番 ${ev.rounds} 回${ev.dupes ? `・重複 ${ev.dupes} パケット` : ''}${ev.resets ? `・やり直し ${ev.resets} 回` : ''}` : '';
+  return `${pk}${qualityText(ev)}${rate}${arq}`;
 }
 function flashRx(text, cls) {
   setRxStatus(text, cls);
@@ -1395,7 +1974,7 @@ function setRxStatus(text, cls) {
  *  ログ
  * ========================================================================== */
 function log(kind, msg, meta) {
-  const tags = { tx: '送信', rx: '受信', err: '受信エラー', info: '情報' };
+  const tags = { tx: '送信', rx: '受信', err: '受信エラー', info: '情報', ack: '送達確認', txerr: '送信エラー' };
   const li = document.createElement('li');
   li.className = 'log-item ' + kind;
   const time = document.createElement('span');
@@ -1605,15 +2184,23 @@ function drawQuality() {
 /** 送信UI */
 function updateSendUi() {
   const bytes = new TextEncoder().encode(els.txText.value).length;
-  const ok = bytes >= 1 && bytes <= Modem.MAX_MSG;
-  const dur = ok ? Modem.messageSamples(bytes, cfg.mode, cfg.prof) / Modem.FS : 0;
+  const max = cfg.duplex ? Modem.L2_MAX_MSG : Modem.MAX_MSG;
+  const ok = bytes >= 1 && bytes <= max;
+  let text = `${bytes} バイト`;
+  if (ok && cfg.duplex) {                           // 双方向: 受信確認のやりとりを含めた目安(欠落なし)
+    const m = cfg.mode === 'auto' ? link.initialMode(cfg.prof) : cfg.mode, dur = Modem.linkSamples(bytes, m, cfg.prof) / Modem.FS;
+    text += `・${Math.ceil((bytes + 4) / Modem.L2_DATA)} パケット・目安 ${fmtDur(dur)}(${Modem.MODES[m].name}${cfg.mode === 'auto' ? '・自動' : ''}・確認込み)`;
+  } else if (ok) {
+    const dur = Modem.messageSamples(bytes, oneWayMode(), cfg.prof) / Modem.FS;
+    text += `・${Modem.messagePackets(bytes)} パケット・${fmtDur(dur)}・実効 ${Math.round(bytes * 8 / dur)} bps` + (cfg.mode === 'auto' ? '(片方向では自動は標準)' : '');
+  }
+  if (bytes > max) text += `(上限 ${max} バイトを超えています)`;
   els.txInfo.innerHTML = '';
   const span = document.createElement('span');
-  span.textContent = `${bytes} バイト` + (ok ? `・${Modem.messagePackets(bytes)} パケット・${fmtDur(dur)}・実効 ${Math.round(bytes * 8 / dur)} bps` : '') +
-    (bytes > Modem.MAX_MSG ? `(上限 ${Modem.MAX_MSG} バイトを超えています)` : '');
-  if (bytes > Modem.MAX_MSG) span.className = 'over';
+  span.textContent = text;
+  if (bytes > max) span.className = 'over';
   els.txInfo.append(span);
-  if (S.sending) {
+  if (S.sending || S.dtx) {
     els.sendBtn.textContent = '送信中止'; els.sendBtn.classList.add('danger'); els.sendBtn.disabled = false;
   } else {
     els.sendBtn.textContent = '送信'; els.sendBtn.classList.remove('danger'); els.sendBtn.disabled = !ok;
@@ -1621,6 +2208,14 @@ function updateSendUi() {
   }
 }
 function drawTxProgress() {
+  const d = S.dtx;
+  if (d) {                                          // 双方向: 相手が受信を確認したパケットの割合
+    els.txBar.style.width = (d.acked / d.total * 100).toFixed(1) + '%';
+    const waiting = d.turnEnd && S.ctx && S.ctx.currentTime * S.ctx.sampleRate > d.turnEnd;
+    els.txState.textContent = `${waiting ? '相手の応答待ち' : d.state}・確認済み ${d.acked}/${d.total} パケット` +
+      `${d.mode !== null ? `・${Modem.MODES[d.mode].name}` : ''}・経過 ${fmtDur((performance.now() - d.t0) / 1000)}`;
+    return;
+  }
   const s = S.sending;
   if (!s) return;
   const now = S.ctx.currentTime, p = clamp((now - s.start) / (s.end - s.start), 0, 1);
@@ -1634,12 +2229,25 @@ function fmtDur(sec) {
   return m >= 60 ? `${Math.floor(m / 60)} 時間 ${m % 60} 分` : `${m} 分 ${r} 秒`;
 }
 
+/** 双方向の通信路の状態(相手が知らせてきた SNR と、自動モードで次に使うモード) */
+function drawLinkInfo() {
+  let t = '';
+  if (cfg.duplex) {
+    const ago = q => `${Math.max(0, Math.round((link.now - q.at) / Modem.FS))} 秒前`;
+    const pq = link.linkQ('peer', cfg.prof), hq = link.linkQ('hear', cfg.prof);
+    t = `リンク: 相手が測った実効SNR ${pq ? `${fmtSnr(pq.snr)} dB(${ago(pq)})` : '--'} / 相手の音の実効SNR ${hq ? `${fmtSnr(hq.snr)} dB` : '--'}` +
+      (cfg.mode === 'auto' ? ` / 自動なら次は ${Modem.MODES[S.dtx && S.dtx.mode !== null ? S.dtx.mode : link.initialMode(cfg.prof)].name}` : '');
+  }
+  if (els.linkInfo.textContent !== t) els.linkInfo.textContent = t;
+}
+let infoTick = 0;
 function renderLoop() {
   updateLevel();
   drawSpectrum();
   drawWaterfall();
   drawMeters();
   drawTxProgress();
+  if (++infoTick % 15 === 0) { drawLinkInfo(); if (cfg.duplex && cfg.mode === 'auto' && !S.dtx) updateSendUi(); }
   requestAnimationFrame(renderLoop);
 }
 
@@ -1653,20 +2261,28 @@ Modem.PROFILES.forEach((P, i) => {                  // シンボル長選択ボ�
     `<span class="seg"><b>${P.name}</b><span>${(P.NS / Modem.FS * 1000).toFixed(1)} ms・${P.NSC}本<br>${P.desc}<br>${use}</span></span>`;
   els.profs.append(lb);
 });
-Modem.MODES.forEach((m, i) => {                     // モード選択ボタン
+[{ v: 'auto', name: '自動', sub: '受信SNRで選ぶ<br>(双方向のみ)' },
+  ...Modem.MODES.map((m, i) => ({ v: i, name: m.name, sub: `${Math.round(m.bps)} bps<br>${m.mod} r=${m.rate}` }))].forEach(m => {   // モード選択ボタン
   const lb = document.createElement('label');
-  lb.innerHTML = `<input type="radio" name="mode" value="${i}"${i === cfg.mode ? ' checked' : ''}>` +
-    `<span class="seg"><b>${m.name}</b><span>${Math.round(m.bps)} bps<br>${m.mod} r=${m.rate}</span></span>`;
+  lb.innerHTML = `<input type="radio" name="mode" value="${m.v}"${m.v === cfg.mode ? ' checked' : ''}>` +
+    `<span class="seg"><b>${m.name}</b><span>${m.sub}</span></span>`;
   els.modes.append(lb);
 });
 function syncSettings() {
+  cfg.duplex = document.querySelector('input[name=link]:checked').value === '1';
   cfg.prof = +document.querySelector('input[name=prof]:checked').value;
-  cfg.mode = +document.querySelector('input[name=mode]:checked').value;
+  const mv = document.querySelector('input[name=mode]:checked').value;
+  cfg.mode = mv === 'auto' ? 'auto' : +mv;
   cfg.volume = els.vol.value / 100;
   cfg.thr = +els.thr.value;
   cfg.selfRx = els.selfRx.checked;
   cfg.digiLoop = els.digiLoop.checked;
   receiver.threshold = cfg.thr;
+  link.respond = cfg.duplex;                       // 片方向にしたら応答もしない(双方向の形式は受信だけする)
+  if (!cfg.duplex && S.dtx) abortSend();
+  for (const [row, el] of [[els.selfRxRow, els.selfRx], [els.digiLoopRow, els.digiLoop]]) {
+    row.classList.toggle('off', cfg.duplex); el.disabled = cfg.duplex;
+  }
   els.volVal.textContent = `${els.vol.value} %`;
   els.thrVal.textContent = cfg.thr.toFixed(2);
   if (S.txOut) S.txOut.gain.setTargetAtTime(cfg.volume, S.ctx.currentTime, 0.02);
@@ -1679,7 +2295,7 @@ els.txText.addEventListener('input', updateSendUi);
 els.txText.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendText(); } });
 els.rxBtn.addEventListener('click', () => (S.listening ? stopListening() : startListening()));
 els.clearLog.addEventListener('click', () => { els.log.innerHTML = ''; });
-[els.vol, els.thr, els.selfRx, els.digiLoop, els.profs, els.modes].forEach(el => el.addEventListener('input', syncSettings));
+[els.vol, els.thr, els.selfRx, els.digiLoop, els.links, els.profs, els.modes].forEach(el => el.addEventListener('input', syncSettings));
 window.addEventListener('resize', drawQuality);
 
 // 安全なコンテキスト(HTTPS / localhost)かどうかを表示
