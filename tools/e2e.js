@@ -5,6 +5,9 @@
 //   node tools/e2e.js long-acoustic [atten] [noise]   擬似音響チャネルで長文
 //   node tools/e2e.js guard                    自己受信OFFで自分の送信を無視するか
 //   node tools/e2e.js abort                    送信中止(残りのパケットが再生されないこと)
+//   node tools/e2e.js duplex [atten] [noise]    双方向: ページ内に仮想の相手局を作り、再送・送達確認・相手からの受信・中止を確かめる
+//                                              atten / noise を付けると擬似音響経路(両方向)を通す
+//   上の duplex 以外は、通信方式を「片方向」にして試す
 //   最後の引数を *.png にすると、終了時の画面を保存する
 // 事前にリポジトリ直下で HTTP サーバを起動しておく(例: python3 -m http.server 8765)。
 // URL は環境変数 E2E_URL で変更できる。
@@ -13,6 +16,7 @@ const URL = process.env.E2E_URL || 'http://localhost:8765/ultrasonic-text.html';
 const scenario = process.argv[2] || 'digital';
 // 音の経路: digital(デジタルループバック)か acoustic(擬似音響経路)。long / long-acoustic は長文を送る
 const channel = scenario === 'long' ? 'digital' : scenario === 'long-acoustic' ? 'acoustic' : scenario;
+const num = i => (process.argv[i] && !process.argv[i].endsWith('.png') ? +process.argv[i] : null);
 
 const TEXTS = scenario.startsWith('long')
   // 行番号入りにして、パケットの順番の取り違えも本文の不一致で分かるようにする
@@ -43,6 +47,11 @@ const TEXTS = scenario.startsWith('long')
   });
   const logCount = () => page.evaluate(() => document.querySelectorAll('#log li').length);
 
+  if (scenario === 'duplex') {
+    await duplexTest(page, pick, { atten: num(3), noise: num(4) });
+    return finish(browser, page, errors);
+  }
+  await pick('link', 0);                          // 以下は片方向で試す
   if (channel === 'digital' || channel === 'guard' || channel === 'abort') {
     if (scenario !== 'guard') await page.check('#digiLoop');
   } else {
@@ -127,6 +136,10 @@ const TEXTS = scenario.startsWith('long')
     }
     console.log(`${scenario}: ${ok}/${n}`);
   }
+  await finish(browser, page, errors);
+})();
+
+async function finish(browser, page, errors) {
   const shot = process.argv[process.argv.length - 1];
   if (shot.endsWith('.png')) {
     await page.waitForTimeout(300);
@@ -134,4 +147,126 @@ const TEXTS = scenario.startsWith('long')
   }
   if (errors.length) console.log('ERRORS:', errors);
   await browser.close();
-})();
+}
+
+/* ==========================================================================
+ *  双方向の試験。ページ(局 A)の中に、受信器 + Link だけの仮想の相手局 B を作る。
+ *    A の送信音(S.txOut)→ 通信路 A→B → B の取り込み(AudioWorklet)→ B の受信器
+ *    B の送信(AudioBufferSource)→ 通信路 B→A → A の受信入力(S.rxIn)
+ *  どちらも同じ AudioContext の時計で動く。B は A の送信音だけを、A は B の送信音だけを聞く。
+ * ========================================================================== */
+async function duplexTest(page, pick, { atten, noise }) {
+  const acoustic = atten !== null;
+  await pick('link', 1); await pick('mode', 'auto');
+  await page.click('#rxBtn');
+  await page.waitForFunction(() => S.listening, null, { timeout: 5000 });
+  await page.evaluate(() => { if (S.micSrc) S.micSrc.disconnect(); });   // ダミーマイクのビープを入れない
+  await page.evaluate(({ acoustic, atten, noise }) => {
+    const ctx = S.ctx, sr = ctx.sampleRate;
+    // 通信路: 擬似音響なら 遅延37ms → 19.1kHz 以上 −8dB → 反射と拡散残響 → 減衰 → 雑音
+    const channel = (dst, seed) => {
+      if (!acoustic) { const g = ctx.createGain(); g.connect(dst); return g; }
+      const delay = ctx.createDelay(1); delay.delayTime.value = 0.037;
+      const shelf = ctx.createBiquadFilter(); shelf.type = 'highshelf'; shelf.frequency.value = 19100; shelf.gain.value = -8;
+      const len = Math.round(0.4 * sr), ir = ctx.createBuffer(1, len, sr), d = ir.getChannelData(0);
+      for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.exp(-i / (0.04 * sr)) * 0.03;
+      d[0] = 1; d[192] += 0.5; d[432] -= 0.35;
+      const conv = ctx.createConvolver(); conv.normalize = false; conv.buffer = ir;
+      const g = ctx.createGain(); g.gain.value = atten;
+      delay.connect(shelf).connect(conv).connect(g).connect(dst);
+      const nb = ctx.createBuffer(1, sr * 2, sr), nd = nb.getChannelData(0);
+      for (let i = 0; i < nd.length; i++) nd[i] = (Math.random() * 2 - 1) * noise;
+      const ns = ctx.createBufferSource(); ns.buffer = nb; ns.loop = true; ns.connect(dst); ns.start(ctx.currentTime + seed * 0.37);
+      return delay;
+    };
+    const capB = new AudioWorkletNode(ctx, 'modem-capture', { numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], channelCount: 1, channelCountMode: 'explicit' });
+    capB.connect(S.sink);
+    S.txOut.connect(channel(capB, 1));                // A → B
+    const outB = ctx.createGain(); outB.gain.value = 0.5;
+    outB.connect(channel(S.rxIn, 2));                 // B → A
+    const B = window.__B = { ev: [], dropSync: 0, syncs: 0, muteUntil: -1 };
+    const rx = new Modem.Receiver(ev => {
+      if (ev.type === 'rho' || ev.type === 'progress') return;
+      if (ev.type === 'sync' && ++B.syncs === B.dropSync) B.muteUntil = ev.at + 0.6 * sr;   // このフレームを失わせる
+      B.ev.push({ type: ev.type, ok: ev.ok, l2: ev.l2 && { type: ev.l2.type, seq: ev.l2.seq }, esnr: ev.esnr });
+      lb.onRx(ev);
+    });
+    const lb = B.link = new Modem.Link({
+      newId: () => crypto.getRandomValues(new Uint16Array(1))[0],
+      onEvent: ev => B.ev.push(ev.type === 'message' ? { type: 'message', ok: ev.ok, text: new TextDecoder().decode(ev.bytes), id: ev.id } : { ...ev, bytes: undefined }),
+      transmit: (frames, at) => {
+        const f0 = Math.max(Math.ceil(at), Math.ceil((ctx.currentTime + 0.05) * sr));
+        let t = f0;
+        for (const f of frames) {
+          const w = Modem.buildFrame(f.bytes, f.mode, f.prof, Modem.LINK_VER), buf = ctx.createBuffer(1, w.length, sr);
+          buf.copyToChannel(w, 0);
+          const src = ctx.createBufferSource(); src.buffer = buf; src.connect(outB); src.start(t / sr);
+          t += w.length + Modem.PKT_GAP;
+        }
+        return f0;
+      },
+    });
+    rx.isGuarded = fr => lb.isOwn(fr);
+    capB.port.onmessage = e => {
+      const d = e.data.data;
+      if (e.data.frame < B.muteUntil) d.fill(0);
+      rx.push(d, e.data.frame);
+      lb.tick(rx.frameOf(rx.wpos));
+    };
+    capB.port.postMessage({ active: true });
+    // A(ページ)のリンクのイベントも記録する
+    window.__A = [];
+    const hostA = link.host, origA = hostA.onEvent;
+    hostA.onEvent = ev => { window.__A.push({ type: ev.type, data: ev.data, poll: ev.poll, modes: ev.modes, missing: ev.missing, reason: ev.reason, retrans: ev.retrans, dur: ev.dur }); origA(ev); };
+  }, { acoustic, atten, noise });
+
+  const LONG = Array.from({ length: 30 }, (_, i) => `${i + 1}行目: 超音波の双方向通信の試験です。ABC`).join('\n');
+  let ok = 0, n = 0;
+  const result = (pass, name, info) => { n++; if (pass) ok++; console.log(pass ? 'PASS' : 'FAIL', name, info); };
+  const logs = () => page.evaluate(() => [...document.querySelectorAll('#log li')].map(li => ({ cls: li.className.replace('log-item ', ''), msg: li.querySelector('.msg').textContent, meta: li.querySelector('.meta')?.textContent || '' })));
+
+  // 1) A → B: 長文(8パケット)を自動モードで。B は2つ目のフレームを失う(digital のときだけ。音響経路では自然に任せる)
+  for (const prof of [0, 1]) {
+    await pick('prof', prof);
+    await page.evaluate(drop => { __B.ev = []; __B.syncs = 0; __B.dropSync = drop; __A.length = 0; }, acoustic ? 0 : 2);
+    const n0 = (await logs()).length;
+    await page.fill('#txText', LONG);
+    const t0 = Date.now();
+    await page.click('#sendBtn');
+    await page.waitForFunction(() => !S.dtx, null, { timeout: 240000, polling: 200 });
+    const sec = (Date.now() - t0) / 1000;
+    await page.waitForTimeout(1500);
+    const st = await page.evaluate(() => ({ msgs: __B.ev.filter(e => e.type === 'message'), A: __A }));
+    const L = (await logs()).slice(0, (await logs()).length - n0);
+    const ack = L.find(l => l.cls === 'ack'), fail = L.find(l => l.cls === 'txerr');
+    const got = st.msgs.length === 1 && st.msgs[0].ok && st.msgs[0].text === LONG;
+    const re = st.A.filter(e => e.type === 'turn').map(e => e.poll ? 'P' : e.data.map(s => s + 1).join('.')).join(' | ');
+    const nack = L.some(l => l.msg.startsWith('再送要求を受信'));
+    result(!!ack && got && (acoustic || nack), `A→B 長文・${prof ? '短' : '長'}シンボル・自動`, `${sec.toFixed(1)}秒 / 送った番: ${re} / ` +
+      `${ack ? ack.meta : fail ? 'FAIL: ' + fail.meta : '結果なし'}`);
+  }
+  // 2) B → A: 相手から届いたメッセージを A が表示し、B に送達確認が返る
+  {
+    const text = '相手局からの返信です。日本語🎵と English。';
+    await page.evaluate(t => { __B.ev = []; __B.link.send(new TextEncoder().encode(t), { mode: 'auto', prof: 1 }); }, text);
+    await page.waitForFunction(() => __B.ev.some(e => e.type === 'delivered' || e.type === 'txfail'), null, { timeout: 60000, polling: 200 }).catch(() => {});
+    await page.waitForTimeout(500);
+    const d = await page.evaluate(() => __B.ev.find(e => e.type === 'delivered' || e.type === 'txfail'));
+    const rx = (await logs()).find(l => l.cls === 'rx');
+    result(d && d.type === 'delivered' && rx && rx.msg === text, 'B→A 返信を受信し、送達確認を返す', `${d ? d.type + ' ' + (d.dur || 0).toFixed(1) + '秒' : '結果なし'} | ${rx ? rx.meta : ''}`);
+  }
+  // 3) 送信中止: 鳴っている番を止め、それ以降は送らない
+  {
+    await page.evaluate(() => { __A.length = 0; __B.dropSync = 0; });
+    await page.fill('#txText', LONG + LONG);
+    await page.click('#sendBtn');
+    await page.waitForFunction(() => S.linkPlayer, null, { timeout: 10000, polling: 50 });
+    await page.waitForTimeout(1500);
+    await page.click('#sendBtn');
+    const turns0 = await page.evaluate(() => __A.filter(e => e.type === 'turn').length);
+    await page.waitForTimeout(8000);
+    const st = await page.evaluate(() => ({ dtx: !!S.dtx, playing: !!S.linkPlayer, btn: els.sendBtn.textContent, turns: __A.filter(e => e.type === 'turn').length, fail: __A.find(e => e.type === 'txfail') }));
+    result(!st.dtx && !st.playing && st.btn === '送信' && st.turns === turns0 && st.fail, '送信中止(以後は送らない)', JSON.stringify(st));
+  }
+  console.log(`duplex${acoustic ? `(擬似音響 ${atten} / ${noise})` : ''}: ${ok}/${n}`);
+}
