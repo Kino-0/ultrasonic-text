@@ -1,0 +1,1496 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>超音波テキスト通信 — 18〜20kHz OFDM 高速版</title>
+<style>
+  /* ===== 配色・基本スタイル ===== */
+  :root {
+    --bg: #0d1117; --panel: #161b22; --panel2: #1c2330; --line: #2b3440;
+    --text: #e6edf3; --muted: #8b98a5; --accent: #3fb6ff;
+    --ok: #3fd09a; --warn: #ffb547; --err: #ff6b6b;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.6 system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+  }
+  header { padding: 18px 24px 4px; }
+  h1 { margin: 0; font-size: 22px; letter-spacing: .02em; }
+  .sub { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+
+  /* HTTPS/localhost の注意表示 */
+  .notice { margin: 10px 24px 0; padding: 10px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); font-size: 13px; }
+  .notice.ok  { border-color: #245c45; background: #0f2a20; }
+  .notice.bad { border-color: #7a2c2c; background: #2a1212; }
+  .notice b { color: #fff; }
+  .notice code { background: #0006; padding: 1px 5px; border-radius: 4px; }
+
+  /* レイアウト: 左=操作系 / 右=モニター・ログ */
+  main { display: grid; grid-template-columns: minmax(320px, 420px) 1fr; gap: 16px; padding: 16px 24px 24px; align-items: start; }
+  .col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  .card h2 { margin: 0 0 10px; font-size: 15px; display: flex; align-items: center; gap: 8px; }
+  .card h2 .hint { margin-left: auto; font-weight: normal; font-size: 12px; color: var(--muted); }
+
+  textarea {
+    width: 100%; min-height: 96px; resize: vertical; padding: 8px 10px;
+    background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; font: inherit;
+  }
+  textarea:focus { outline: 2px solid #3fb6ff55; border-color: var(--accent); }
+
+  button {
+    font: inherit; font-weight: 600; cursor: pointer; border-radius: 8px; padding: 8px 16px;
+    border: 1px solid var(--accent); background: var(--accent); color: #04121c;
+  }
+  button:hover { filter: brightness(1.1); }
+  button:disabled { opacity: .45; cursor: not-allowed; filter: none; }
+  button.secondary { background: transparent; color: var(--text); border-color: var(--line); }
+  button.danger { background: var(--err); border-color: var(--err); color: #1a0505; }
+  .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .small { font-size: 12px; color: var(--muted); }
+  .over { color: var(--err); }
+
+  /* プログレスバー */
+  .progress { height: 6px; background: var(--panel2); border-radius: 3px; overflow: hidden; margin-top: 10px; }
+  .progress > div { height: 100%; width: 0; background: linear-gradient(90deg, var(--accent), var(--ok)); }
+
+  /* 受信ステータス */
+  .status { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: var(--panel2); color: var(--muted); border: 1px solid var(--line); }
+  .status.listen { color: var(--accent); border-color: #1f5a80; }
+  .status.sync   { color: var(--warn); border-color: #7a5a1f; }
+  .status.data   { color: var(--ok);   border-color: #245c45; }
+  .status.error  { color: var(--err);  border-color: #7a2c2c; }
+
+  /* モード選択(セグメントボタン) */
+  .modes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .modes label { cursor: pointer; }
+  .modes input { display: none; }
+  .modes .seg { display: block; text-align: center; padding: 6px 4px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel2); }
+  .modes .seg b { display: block; font-size: 13px; }
+  .modes .seg span { font-size: 11px; color: var(--muted); }
+  .modes input:checked + .seg { border-color: var(--accent); background: #12324a; }
+  .modes.two { grid-template-columns: repeat(2, 1fr); }
+
+  /* スライダー */
+  .slider { margin: 10px 0; }
+  .slider label { display: flex; justify-content: space-between; font-size: 13px; }
+  .slider label span:last-child { font-family: ui-monospace, monospace; color: var(--accent); }
+  input[type=range] { width: 100%; accent-color: var(--accent); }
+  .check { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; margin: 6px 0; }
+  .check input { margin-top: 4px; accent-color: var(--accent); }
+
+  /* キャンバス */
+  .canvas-wrap { position: relative; }
+  canvas { display: block; width: 100%; border-radius: 6px; background: #0a0e13; }
+  #spec { height: 200px; }
+  #wf { height: 130px; margin-top: 8px; }
+  .wf-labels { position: absolute; inset: 8px 0 0 0; pointer-events: none; }
+  .wf-labels span { position: absolute; right: 6px; transform: translateY(-50%); font: 10px ui-monospace, monospace; padding: 0 4px; border-radius: 3px; background: #000a; color: var(--muted); }
+
+  /* メーター */
+  .meters-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 12px; }
+  @media (max-width: 700px) { .meters-grid { grid-template-columns: 1fr; } }
+  .meter { position: relative; height: 16px; background: var(--panel2); border-radius: 4px; overflow: hidden; }
+  .meter .fill { position: absolute; inset: 0 auto 0 0; width: 0; background: linear-gradient(90deg, #1f6f99, var(--accent)); }
+  .meter .fill.hit { background: linear-gradient(90deg, #1f8f66, var(--ok)); }
+  .meter .thr { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--warn); }
+  .meter-head { display: flex; justify-content: space-between; font-size: 13px; }
+
+  /* 受信品質 */
+  .quality { display: grid; grid-template-columns: 220px 1fr; gap: 14px; align-items: start; }
+  @media (max-width: 700px) { .quality { grid-template-columns: 1fr; } }
+  #constel { aspect-ratio: 1 / 1; }
+  #scsnr { height: 150px; }
+  .stats { margin-top: 8px; display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 6px; }
+  .stat { background: var(--panel2); border-radius: 6px; padding: 4px 8px; }
+  .stat div:first-child { font-size: 11px; color: var(--muted); }
+  .stat div:last-child { font: 600 14px ui-monospace, monospace; }
+
+  /* 受信ログ */
+  #log { list-style: none; margin: 0; padding: 0; max-height: 380px; overflow-y: auto; }
+  .log-item { display: grid; grid-template-columns: 64px 72px 1fr; gap: 8px; padding: 7px 4px; border-bottom: 1px solid var(--line); align-items: start; }
+  .log-item .time { font: 12px ui-monospace, monospace; color: var(--muted); padding-top: 2px; }
+  .log-item .tag { font-size: 11px; font-weight: 700; text-align: center; border-radius: 4px; padding: 2px 0; }
+  .log-item .msg { word-break: break-all; white-space: pre-wrap; }
+  .log-item .meta { grid-column: 3; font-size: 11px; color: var(--muted); }
+  .log-item.tx  .tag { background: #133349; color: var(--accent); }
+  .log-item.rx  .tag { background: #0f2f24; color: var(--ok); }
+  .log-item.rx  .msg { font-size: 15px; font-weight: 600; }
+  .log-item.err .tag { background: #3a1515; color: var(--err); }
+  .log-item.err .msg { color: var(--err); font-weight: 700; }
+  .log-item.info .tag { background: var(--panel2); color: var(--muted); }
+  .log-item.info .msg { color: var(--muted); font-size: 13px; }
+
+  .help { font-size: 13px; color: #c9d4de; }
+  .help h3 { font-size: 13px; margin: 10px 0 4px; color: var(--text); }
+  .help ol, .help ul { margin: 0; padding-left: 20px; }
+  .help code { background: var(--panel2); padding: 1px 5px; border-radius: 4px; }
+  .help table { border-collapse: collapse; margin-top: 4px; font-size: 12px; }
+  .help td, .help th { border: 1px solid var(--line); padding: 3px 8px; text-align: left; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>超音波テキスト通信 <span style="font-size:14px;color:var(--accent)">高速版 OFDM</span></h1>
+  <p class="sub">18.05〜19.92kHz帯 OFDM(160 / 80サブキャリア)・DBPSK/DQPSK・畳み込み符号 / 750〜2250 bps / UTF-8(日本語対応)/ 送受信同一ページ</p>
+</header>
+
+<!-- HTTPS / localhost 前提の注意(JSで安全なコンテキストかどうかを判定して色を変える) -->
+<div id="secureNotice" class="notice">
+  <b>注意:</b>マイクを使うため、このページは <b>HTTPS</b> または <b>http://localhost</b> で開いてください
+  (例: <code>python3 -m http.server 8000</code> → <code>http://localhost:8000/ultrasonic-text.html</code>)。
+  <span id="secureState"></span>
+</div>
+
+<main>
+  <!-- ===== 左カラム: 送信 / 受信 / 設定 ===== -->
+  <div class="col">
+    <section class="card">
+      <h2>送信 <span class="hint">Ctrl+Enter でも送信</span></h2>
+      <textarea id="txText" placeholder="送信するテキストを入力(最大1023バイト)">こんにちは、超音波通信のテストです。OFDM高速版で送信しています。Hello, ultrasonic world!</textarea>
+      <div class="row" style="justify-content: space-between; margin-top: 8px;">
+        <span id="txInfo" class="small mono"></span>
+        <button id="sendBtn">送信</button>
+      </div>
+      <div class="progress"><div id="txBar"></div></div>
+      <div id="txState" class="small" style="margin-top: 4px;">待機中</div>
+    </section>
+
+    <section class="card">
+      <h2>受信 <span class="hint">シンボル長・モードは自動判別</span></h2>
+      <div class="row">
+        <button id="rxBtn">受信開始</button>
+        <span id="rxStatus" class="status">停止中</span>
+      </div>
+      <div class="progress"><div id="rxBar"></div></div>
+      <div id="micInfo" class="small mono" style="margin-top: 6px;"></div>
+    </section>
+
+    <section class="card">
+      <h2>設定</h2>
+      <div class="small" style="margin-bottom: 4px;">シンボル長(送信側のみ指定・受信側は自動判別)</div>
+      <div class="modes two" id="profs"></div>
+      <div class="small" style="margin: 8px 0 4px;">変調モード(送信側のみ指定・受信側は自動判別)</div>
+      <div class="modes" id="modes"></div>
+      <div class="slider">
+        <label for="vol"><span>音量</span><span id="volVal"></span></label>
+        <input id="vol" type="range" min="0" max="100" step="1" value="50">
+      </div>
+      <div class="slider">
+        <label for="thr"><span>同期しきい値(チャープ相関)</span><span id="thrVal"></span></label>
+        <input id="thr" type="range" min="0.20" max="0.90" step="0.01" value="0.45">
+      </div>
+      <label class="check"><input id="selfRx" type="checkbox" checked>
+        <span>自分の送信音も受信する<br><span class="small">1台でスピーカー→マイクの音響テストをする場合はON。2台で通信するときはOFF推奨。</span></span></label>
+      <label class="check"><input id="digiLoop" type="checkbox">
+        <span>デジタルループバック<br><span class="small">送信信号を内部で受信器へ直結(スピーカー/マイクを介さない動作確認用)。</span></span></label>
+      <div id="phyInfo" class="small mono" style="margin-top: 8px;"></div>
+    </section>
+  </div>
+
+  <!-- ===== 右カラム: スペクトル / 受信品質 / ログ ===== -->
+  <div class="col">
+    <section class="card">
+      <h2>スペクトル(17.5〜20.5kHz) <span class="hint">上: FFT / 下: ウォーターフォール(右が最新)</span></h2>
+      <canvas id="spec"></canvas>
+      <div class="canvas-wrap">
+        <canvas id="wf"></canvas>
+        <div id="wfLabels" class="wf-labels"></div>
+      </div>
+      <div class="meters-grid">
+        <div>
+          <div class="meter-head"><span>信号強度(18〜20kHz帯 / 背景ノイズ)</span><span id="lvlVal" class="mono">-- dB</span></div>
+          <div class="meter"><div id="lvlBar" class="fill"></div></div>
+          <div class="small" style="margin-top: 3px;">0〜50 dB 表示</div>
+        </div>
+        <div>
+          <div class="meter-head"><span>同期相関(チャープ整合フィルタ)</span><span id="rhoVal" class="mono">--</span></div>
+          <div class="meter"><div id="rhoBar" class="fill"></div><div id="rhoThr" class="thr"></div></div>
+          <div class="small" style="margin-top: 3px;">オレンジ線 = 同期しきい値 / 0〜1 表示</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>受信品質(直近フレーム) <span class="hint">左: コンスタレーション / 右: サブキャリア別SNR</span></h2>
+      <div class="quality">
+        <canvas id="constel"></canvas>
+        <div>
+          <canvas id="scsnr"></canvas>
+          <div class="stats" id="stats"></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>受信ログ <button id="clearLog" class="secondary" style="margin-left: auto; padding: 3px 10px; font-size: 12px;">クリア</button></h2>
+      <ul id="log"></ul>
+    </section>
+
+    <section class="card help">
+      <h2>使い方 / テスト手順</h2>
+      <h3>使い方</h3>
+      <ol>
+        <li>HTTPS か localhost でこのページを開く。</li>
+        <li>受信側で「受信開始」→ マイクの使用を許可。</li>
+        <li>送信側でシンボル長とモードを選び、テキストを入力して「送信」。受信側はどちらも自動判別します。</li>
+        <li><b>シンボル長:</b>端末を机などに置いて使うなら「長シンボル」(残響に強い・既定)。手に持って動かす/少しでも速く届けたいなら「短シンボル」(ドップラーに強い)。</li>
+        <li>失敗が続くときは、音量を上げる/距離を縮める/「堅牢」モードにする/同期しきい値を下げる。</li>
+      </ol>
+      <h3>テスト手順</h3>
+      <ol>
+        <li><b>内部テスト:</b>「デジタルループバック」ON →「受信開始」→ シンボル長×モードの各組み合わせで「送信」。ログに同じ文字が出ればモデムは正常。</li>
+        <li><b>1台の音響テスト:</b>デジタルループバックOFF・「自分の送信音も受信する」ON で送信。コンスタレーションが4点(堅牢は2点)にまとまり、サブキャリアSNRが概ね 10dB 以上なら良好。</li>
+        <li><b>2台テスト:</b>両方でページを開き、受信側は「受信開始」。送信側は「自分の送信音も受信する」OFF。30cm〜1mでスピーカーをマイクに向け、「標準」から試す。</li>
+        <li><b>エラー確認:</b>送信中にマイクを指でふさぐと「受信エラー」が表示されます。</li>
+      </ol>
+      <h3>方式</h3>
+      <table>
+        <tr><th>モード</th><th>変調 / 符号化</th><th>正味速度</th><th>目安SNR</th><th>用途</th></tr>
+        <tr><td>堅牢</td><td>DBPSK / 畳み込み r=1/2</td><td>750 bps</td><td>3 dB〜</td><td>遠距離・雑音環境</td></tr>
+        <tr><td>標準</td><td>DQPSK / 畳み込み r=1/2</td><td>1500 bps</td><td>8 dB〜</td><td>通常(推奨)</td></tr>
+        <tr><td>高速</td><td>DQPSK / 畳み込み r=3/4</td><td>2250 bps</td><td>10 dB〜</td><td>近距離・静かな環境</td></tr>
+      </table>
+      <table>
+        <tr><th>シンボル長</th><th>FFT / CP</th><th>1シンボル</th><th>サブキャリア</th><th>許容クロック差</th><th>同期チャープ</th></tr>
+        <tr><td>長シンボル</td><td>4096 / 1024</td><td>106.7 ms</td><td>11.72Hz間隔×160本</td><td>約±250 ppm</td><td>18→20kHz(上昇)</td></tr>
+        <tr><td>短シンボル</td><td>2048 / 512</td><td>53.3 ms</td><td>23.44Hz間隔×80本</td><td>約±490 ppm</td><td>20→18kHz(下降)</td></tr>
+      </table>
+      <p class="small" style="margin-top:6px">フレーム: 同期チャープ(85ms)→ 無音10.7ms → 基準シンボル×2 → ヘッダ1シンボル(モード・長さ・CRC-8)→ 本文+CRC-16。
+        差動変調(前シンボルとの位相差)なので伝送路推定は不要。受信側はチャープの向きでシンボル長を、ヘッダでモードを判別し、
+        基準シンボル対からクロック差(ppm)を推定して再標本化・追従します。本文はフレーム全体でインタリーブし、軟判定ビタビで復号します。</p>
+    </section>
+  </div>
+</main>
+
+<!-- =====================================================================
+     モデム本体(DOM非依存。送信波形の生成と、ストリーミング受信処理)
+     ===================================================================== -->
+<script id="modem-core">
+'use strict';
+const Modem = (() => {
+  /* ---------------- 共通パラメータ ---------------- */
+  const FS = 48000;                 // サンプルレート
+  const L = 4096;                   // 同期チャープ長 85.3 ms
+  const F0 = 18000, F1 = 20000;     // チャープの周波数範囲
+  const TAPER = 256;                // チャープ両端のテーパ
+  const GAP = 512;                  // チャープ後の無音(残響待ち)
+  const NREF = 2;                   // 基準シンボル数(同一内容を2回)
+  const MAX_LEN = 1023;             // 本文最大バイト数(ヘッダの長さフィールド10bit)
+  const CHIRP_AMP = 0.6, OFDM_RMS = 0.28, CLIP = 2.6;   // 送信レベル, PAPR抑制のクリップ比
+  const DM = 8192, DH = DM - L;     // 検出用 overlap-save ブロック(FFT長 / 1ブロックで進む量)
+  const PEAK_WIN = 1024;            // しきい値超え後、最大ピークを探す範囲
+  const FIRST_WIN = 240;            // 最大ピーク手前の「最初の到来波」探索範囲(5ms)
+  const RB = 1 << 20, RMASK = RB - 1;               // 受信リングバッファ(約21.8秒)
+  const RHO_RB = 1 << 16, RHO_MASK = RHO_RB - 1;    // 相関値の履歴
+  const EPS_GAIN = 0.3;             // クロック差追従ループのゲイン
+  const HW = 32, PH = 1024;         // リサンプリング用 sinc 補間: 片側32タップ, 1024位相
+  const SQ = Math.SQRT1_2;
+
+  /* 変調モード: bits=1サブキャリアあたりのビット数, r=符号化率 */
+  const MODES = [
+    { name: '堅牢', mod: 'DBPSK', rate: '1/2', bits: 1, punct: null, r: 1 / 2 },
+    { name: '標準', mod: 'DQPSK', rate: '1/2', bits: 2, punct: null, r: 1 / 2 },
+    { name: '高速', mod: 'DQPSK', rate: '3/4', bits: 2, punct: [1, 1, 1, 0, 0, 1], r: 3 / 4 },
+  ];
+
+  /* ---------------- FFT(radix-2, in-place) ---------------- */
+  const fftTab = new Map();
+  function tables(n) {
+    let t = fftTab.get(n);
+    if (t) return t;
+    const bits = Math.log2(n), rev = new Uint32Array(n);
+    const cos = new Float64Array(n / 2), sin = new Float64Array(n / 2);
+    for (let i = 0; i < n; i++) {
+      let r = 0;
+      for (let b = 0; b < bits; b++) r |= ((i >> b) & 1) << (bits - 1 - b);
+      rev[i] = r;
+    }
+    for (let i = 0; i < n / 2; i++) { cos[i] = Math.cos(2 * Math.PI * i / n); sin[i] = Math.sin(2 * Math.PI * i / n); }
+    t = { rev, cos, sin };
+    fftTab.set(n, t);
+    return t;
+  }
+  function fft(re, im, inverse) {
+    const n = re.length, { rev, cos, sin } = tables(n);
+    for (let i = 0; i < n; i++) {
+      const j = rev[i];
+      if (j > i) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; }
+    }
+    const sg = inverse ? 1 : -1;
+    for (let size = 2; size <= n; size <<= 1) {
+      const half = size >> 1, step = n / size;
+      for (let i = 0; i < n; i += size) {
+        for (let j = 0, k = 0; j < half; j++, k += step) {
+          const c = cos[k], s = sg * sin[k], a = i + j, b = a + half;
+          const tr = re[b] * c - im[b] * s, ti = re[b] * s + im[b] * c;
+          re[b] = re[a] - tr; im[b] = im[a] - ti; re[a] += tr; im[a] += ti;
+        }
+      }
+    }
+    if (inverse) for (let i = 0; i < n; i++) { re[i] /= n; im[i] /= n; }
+  }
+
+  /* ---------------- CRC / ビット操作 ---------------- */
+  function crc8(bytes) {             // CRC-8 (poly 0x07, init 0x00) … ヘッダ用
+    let c = 0;
+    for (const b of bytes) { c ^= b; for (let i = 0; i < 8; i++) c = (c & 0x80) ? ((c << 1) ^ 0x07) & 0xff : (c << 1) & 0xff; }
+    return c;
+  }
+  function crc16(bytes) {            // CRC-16/CCITT (poly 0x1021, init 0xFFFF) … 本文用
+    let c = 0xffff;
+    for (const b of bytes) { c ^= b << 8; for (let i = 0; i < 8; i++) c = (c & 0x8000) ? ((c << 1) ^ 0x1021) & 0xffff : (c << 1) & 0xffff; }
+    return c;
+  }
+  function putBits(bytes, out, off) {               // バイト列 → ビット列(MSB先頭)
+    for (const b of bytes) for (let k = 7; k >= 0; k--) out[off++] = (b >> k) & 1;
+    return off;
+  }
+  function getBytes(bits, n) {                      // ビット列 → バイト列
+    const out = new Uint8Array(n);
+    for (let i = 0; i < n * 8; i++) out[i >> 3] |= bits[i] << (7 - (i & 7));
+    return out;
+  }
+
+  /* ---------------- 畳み込み符号 (K=7, 171/133) + 軟判定ビタビ ---------------- */
+  const G0 = 0o171, G1 = 0o133;
+  const parity = x => { x ^= x >> 4; x ^= x >> 2; x ^= x >> 1; return x & 1; };
+  const NEXT = new Uint8Array(128), OUT0 = new Uint8Array(128), OUT1 = new Uint8Array(128);
+  for (let s = 0; s < 64; s++) for (let b = 0; b < 2; b++) {
+    const reg = (s << 1) | b, i = s * 2 + b;
+    NEXT[i] = reg & 63; OUT0[i] = parity(reg & G0); OUT1[i] = parity(reg & G1);
+  }
+  function convEncode(bits) {
+    const out = new Uint8Array(bits.length * 2);
+    let s = 0;
+    for (let t = 0; t < bits.length; t++) {
+      const i = s * 2 + bits[t];
+      out[2 * t] = OUT0[i]; out[2 * t + 1] = OUT1[i]; s = NEXT[i];
+    }
+    return out;
+  }
+  /** soft: 正なら0、負なら1 らしさ(大きいほど確か)。末尾6bitが0(テール)で状態0に終端 */
+  function viterbi(soft, nInfo) {
+    let pm = new Float64Array(64).fill(-Infinity), npm = new Float64Array(64);
+    pm[0] = 0;
+    const prev = new Uint8Array(nInfo * 64);
+    for (let t = 0; t < nInfo; t++) {
+      const s0 = soft[2 * t], s1 = soft[2 * t + 1];
+      npm.fill(-Infinity);
+      for (let s = 0; s < 64; s++) {
+        const p = pm[s];
+        if (p === -Infinity) continue;
+        for (let b = 0; b < 2; b++) {
+          const i = s * 2 + b, ns = NEXT[i];
+          const m = p + (OUT0[i] ? -s0 : s0) + (OUT1[i] ? -s1 : s1);
+          if (m > npm[ns]) { npm[ns] = m; prev[t * 64 + ns] = s; }
+        }
+      }
+      const tmp = pm; pm = npm; npm = tmp;
+    }
+    const bits = new Uint8Array(nInfo);
+    let s = 0;
+    for (let t = nInfo - 1; t >= 0; t--) { bits[t] = s & 1; s = prev[t * 64 + s]; }
+    return bits;
+  }
+  function puncture(bits, pat) {
+    const out = [];
+    for (let i = 0; i < bits.length; i++) if (pat[i % pat.length]) out.push(bits[i]);
+    return Uint8Array.from(out);
+  }
+  function depuncture(soft, pat, motherLen) {      // 間引いた位置は軟値0(消失)で埋める
+    const out = new Float64Array(motherLen);
+    for (let i = 0, j = 0; i < motherLen; i++) if (pat[i % pat.length]) out[i] = soft[j++];
+    return out;
+  }
+
+  /* ---------------- インターリーブ ----------------
+     符号ビット列を B ビットずつのブロックに分け、ブロック q の t 番目のビットを
+       シンボル (q + t) mod S、シンボル内位置 (t × P) mod B   (P ≒ B × 0.382: 黄金比ステップ)
+     に置く。連続する符号ビットは「離れたサブキャリア」かつ「別のシンボル」に散るので、
+     残響による特定周波数の落ち込みも、瞬間的な雑音によるシンボル単位の誤りも、
+     畳み込み符号で訂正しやすいランダムな誤りに変わる。 */
+  function ilvMap(S, B) {
+    const gcd = (a, b) => (b ? gcd(b, a % b) : a);
+    let P = Math.round(B * 0.381966);
+    while (gcd(P, B) !== 1) P++;
+    const map = new Int32Array(S * B);
+    for (let i = 0; i < S * B; i++) {
+      const q = Math.floor(i / B), t = i % B;
+      map[i] = ((q + t) % S) * B + (t * P) % B;
+    }
+    return map;
+  }
+
+  /* ---------------- Kaiser窓付き sinc 補間テーブル ----------------
+     受信側でクロック差(ドップラー)を打ち消すリサンプリングに使う。
+     KTAB[p][t]: 小数位置 p/PH のとき、サンプル (整数位置 - HW + 1 + t) に掛ける重み */
+  const KTAB = new Float32Array((PH + 1) * 2 * HW);
+  {
+    const i0 = x => { let s = 1, t = 1; for (let k = 1; k < 30; k++) { t *= (x / (2 * k)) ** 2; s += t; } return s; };
+    const beta = 8, norm = i0(beta);
+    for (let p = 0; p <= PH; p++) for (let t = 0; t < 2 * HW; t++) {
+      const d = p / PH - (t - HW + 1), q = d / HW;
+      const win = Math.abs(q) < 1 ? i0(beta * Math.sqrt(1 - q * q)) / norm : 0;
+      KTAB[p * 2 * HW + t] = (d === 0 ? 1 : Math.sin(Math.PI * d) / (Math.PI * d)) * win;
+    }
+  }
+
+  /* 帯域内(17.8〜20.2kHz)の解析信号を取り出すマスク(同期相関の正規化に使うエネルギー計算用) */
+  const BAND = new Float64Array(DM);
+  for (let b = 1; b < DM / 2; b++) {
+    const f = b * FS / DM, lo = 17800, hi = 20200, tr = 200;
+    let g = 0;
+    if (f >= lo && f <= hi) g = 1;
+    else if (f > lo - tr && f < lo) g = 0.5 - 0.5 * Math.cos(Math.PI * (f - lo + tr) / tr);
+    else if (f > hi && f < hi + tr) g = 0.5 + 0.5 * Math.cos(Math.PI * (f - hi) / tr);
+    BAND[b] = 2 * g;
+  }
+  let EC = 0;                                       // チャープ包絡のエネルギー(正規化用)
+  const chirpEnv = m => (m < TAPER ? 0.5 - 0.5 * Math.cos(Math.PI * (m + 0.5) / TAPER)
+    : m >= L - TAPER ? 0.5 - 0.5 * Math.cos(Math.PI * (L - m - 0.5) / TAPER) : 1);
+  for (let m = 0; m < L; m++) EC += chirpEnv(m) ** 2;
+
+  /* ---------------- 物理層プロファイル ----------------
+     長シンボル: FFT 4096 / CP 1024(21.3ms)… 室内残響に強い。上昇チャープで識別
+     短シンボル: FFT 2048 / CP  512(10.7ms)… 移動(ドップラー変動)に強く低遅延。下降チャープで識別
+     どちらも 18.05〜19.92kHz を使い、CP比率が同じなので伝送速度は同じ。 */
+  function makeProfile(d) {
+    const P = { ...d };
+    P.NS = P.N + P.CP;                              // 1シンボルのサンプル数
+    P.DF = FS / P.N;                                // サブキャリア間隔
+    P.K0 = Math.round(18050 / P.DF);                // 先頭サブキャリア
+    P.NSC = Math.round(1875 / P.DF);                // サブキャリア数(約1.875kHz幅)
+    P.KMID = P.K0 + (P.NSC - 1) / 2;
+    P.WIN_OFF = P.CP - P.LATE;                      // 受信FFT窓の開始位置(シンボル先頭から)
+    P.NHDR = Math.ceil(60 / P.NSC);                 // ヘッダシンボル数
+    P.info = m => P.NSC * m.bits * m.r;             // 1シンボルあたりの情報ビット数
+    // 基準シンボルの位相(固定の疑似乱数QPSK)
+    P.REF_RE = new Float64Array(P.NSC); P.REF_IM = new Float64Array(P.NSC);
+    let seed = 0x5eed1234;
+    for (let j = 0; j < P.NSC; j++) {
+      seed = (Math.imul(seed, 1103515245) + 12345) >>> 0;
+      const a = Math.PI / 4 + ((seed >>> 16) & 3) * Math.PI / 2;
+      P.REF_RE[j] = Math.cos(a); P.REF_IM[j] = Math.sin(a);
+    }
+    // 同期チャープ(上昇 or 下降)と、受信用の解析信号テンプレートのFFT
+    P.CHIRP = new Float64Array(L);
+    P.CT_RE = new Float64Array(DM); P.CT_IM = new Float64Array(DM);
+    const T = L / FS;
+    for (let m = 0; m < L; m++) {
+      const t = m / FS;
+      const ph = P.dir > 0 ? 2 * Math.PI * (F0 * t + (F1 - F0) * t * t / (2 * T))
+                           : 2 * Math.PI * (F1 * t - (F1 - F0) * t * t / (2 * T));
+      const env = chirpEnv(m);
+      P.CHIRP[m] = env * Math.cos(ph);
+      P.CT_RE[m] = env * Math.cos(ph); P.CT_IM[m] = env * Math.sin(ph);
+    }
+    fft(P.CT_RE, P.CT_IM, false);
+    return P;
+  }
+  const PROFILES = [
+    { name: '長シンボル', desc: '残響に強い', N: 4096, CP: 1024, W: 128, LATE: 128, dir: +1 },
+    { name: '短シンボル', desc: '移動に強い・低遅延', N: 2048, CP: 512, W: 128, LATE: 96, dir: -1 },
+  ].map(makeProfile);
+  MODES.forEach(m => { m.bps = PROFILES[0].info(m) * FS / PROFILES[0].NS; });
+
+  /* ---------------- 送信: フレーム生成 ---------------- */
+  /** 1シンボル分の本体(N点、実信号)を生成。クリップ&フィルタでPAPR(ピーク対平均電力比)を抑える */
+  function makeBody(P, xr, xi) {
+    const N = P.N, re = new Float64Array(N), im = new Float64Array(N);
+    for (let j = 0; j < P.NSC; j++) {
+      const k = P.K0 + j;
+      re[k] = xr[j]; im[k] = xi[j]; re[N - k] = xr[j]; im[N - k] = -xi[j];
+    }
+    const normalize = () => {
+      let p = 0;
+      for (let u = 0; u < N; u++) p += re[u] * re[u];
+      const g = 1 / Math.sqrt(p / N || 1);
+      for (let u = 0; u < N; u++) re[u] *= g;
+    };
+    fft(re, im, true); normalize();
+    for (let it = 0; it < 2; it++) {
+      for (let u = 0; u < N; u++) { re[u] = Math.max(-CLIP, Math.min(CLIP, re[u])); im[u] = 0; }
+      fft(re, im, false);
+      for (let k = 0; k < N; k++) {                  // 帯域外を除去(クリップ歪みの漏れを消す)
+        const kk = k <= N / 2 ? k : N - k;
+        if (kk < P.K0 || kk >= P.K0 + P.NSC) { re[k] = 0; im[k] = 0; }
+      }
+      fft(re, im, true); normalize();
+    }
+    return re;
+  }
+  function headerBits(P, modeIdx, len) {             // ヘッダ: モード2bit + 長さ10bit + 予約4bit + CRC-8
+    const b0 = ((modeIdx & 3) << 6) | ((len >> 4) & 0x3f);
+    const b1 = (len & 0x0f) << 4;
+    const bits = new Uint8Array(P.NHDR * P.NSC / 2);  // 残りは0(テール)
+    putBits([b0, b1, crc8([b0, b1])], bits, 0);
+    return bits;
+  }
+  function payloadSymbols(P, len, modeIdx) {
+    return Math.ceil(((len + 2) * 8 + 6) / P.info(MODES[modeIdx]));
+  }
+  function frameSamples(len, modeIdx, profIdx) {
+    const P = PROFILES[profIdx];
+    return L + GAP + (NREF + P.NHDR + payloadSymbols(P, len, modeIdx)) * P.NS + P.W;
+  }
+
+  /** テキストのバイト列 → 送信波形(Float32Array, 48kHz) */
+  function buildFrame(bytes, modeIdx, profIdx) {
+    const P = PROFILES[profIdx], mode = MODES[modeIdx], len = bytes.length, NSC = P.NSC;
+    if (len < 1 || len > MAX_LEN) throw new Error('length');
+    // ヘッダ: r=1/2 → DBPSK
+    const hdrCoded = convEncode(headerBits(P, modeIdx, len));
+    // 本文 + CRC-16 + 0詰め(末尾6bit以上の0がテール)
+    const S = payloadSymbols(P, len, modeIdx);
+    const info = new Uint8Array(S * P.info(mode));
+    const crc = crc16(bytes);
+    putBits([...bytes, crc >> 8, crc & 0xff], info, 0);
+    let coded = convEncode(info);
+    if (mode.punct) coded = puncture(coded, mode.punct);
+
+    const spread = (cbits, nSym, nb) => {           // インターリーブしてシンボルごとに分割
+      const map = ilvMap(nSym, nb), flat = new Uint8Array(nSym * nb);
+      for (let i = 0; i < cbits.length; i++) flat[map[i]] = cbits[i];
+      return Array.from({ length: nSym }, (_, s) => flat.subarray(s * nb, (s + 1) * nb));
+    };
+    const hdrSyms = spread(hdrCoded, P.NHDR, NSC);
+    const paySyms = spread(coded, S, NSC * mode.bits);
+
+    // 差動変調: 各サブキャリアの位相を前シンボルから回転させる(時間方向の差動)
+    const pr = Float64Array.from(P.REF_RE), pi = Float64Array.from(P.REF_IM);
+    const syms = [];
+    const pushSym = () => syms.push([Float64Array.from(pr), Float64Array.from(pi)]);
+    pushSym(); pushSym();                            // 基準シンボル×2(同一)
+    const dbpsk = sb => { for (let j = 0; j < NSC; j++) if (sb[j]) { pr[j] = -pr[j]; pi[j] = -pi[j]; } pushSym(); };
+    for (const sb of hdrSyms) dbpsk(sb);
+    for (const sb of paySyms) {
+      if (mode.bits === 1) { dbpsk(sb); continue; }
+      for (let j = 0; j < NSC; j++) {               // DQPSK(グレイ符号): 回転角 ±45°, ±135°
+        const c = sb[2 * j] ? -SQ : SQ, d = sb[2 * j + 1] ? -SQ : SQ;
+        const r = pr[j] * c - pi[j] * d, i = pr[j] * d + pi[j] * c;
+        pr[j] = r; pi[j] = i;
+      }
+      pushSym();
+    }
+
+    // 波形合成: チャープ → 無音 → OFDMシンボル(CP付き、両端を余弦テーパで重ね合わせ)
+    const { N, CP, W, NS } = P;
+    const out = new Float32Array(L + GAP + syms.length * NS + W);
+    for (let m = 0; m < L; m++) out[m] = CHIRP_AMP * P.CHIRP[m];
+    syms.forEach(([xr, xi], s) => {
+      const body = makeBody(P, xr, xi), base = L + GAP + s * NS;
+      for (let t = 0; t < NS + W; t++) {
+        let w = 1;
+        if (t < W) w = 0.5 - 0.5 * Math.cos(Math.PI * (t + 0.5) / W);
+        else if (t >= NS) w = 0.5 + 0.5 * Math.cos(Math.PI * (t - NS + 0.5) / W);
+        out[base + t] += OFDM_RMS * w * body[(((t - CP) % N) + N) % N];
+      }
+    });
+    for (let i = 0; i < out.length; i++) out[i] = Math.max(-1, Math.min(1, out[i]));
+    return out;
+  }
+
+  /* ---------------- 軟判定値(LLR)の計算 ----------------
+     差動検波値 z = A·d + e(d: 送信シンボル, A: サブキャリアの利得, e: 雑音+残響による干渉)について、
+     フレーム内の全シンボルの判定結果から A と e の分散 σ² をサブキャリアごとに推定し、
+     LLR ∝ A·Re(z)/σ²(DQPSK は虚部も)とする。干渉の大きいサブキャリアを自動的に軽く扱える。 */
+  function llrFromZ(NSC, z, S, bits) {
+    const A = new Float64Array(NSC), V = new Float64Array(NSC);
+    for (let j = 0; j < NSC; j++) {
+      let a = 0, v = 0;
+      for (let p = 0; p < S; p++) {
+        const r = z[2 * (p * NSC + j)], i = z[2 * (p * NSC + j) + 1];
+        a += bits === 1 ? Math.abs(r) : (Math.abs(r) + Math.abs(i)) * SQ;
+      }
+      a /= S;
+      for (let p = 0; p < S; p++) {
+        const r = z[2 * (p * NSC + j)], i = z[2 * (p * NSC + j) + 1];
+        v += bits === 1 ? (Math.abs(r) - a) ** 2 + i * i : (Math.abs(r) - a * SQ) ** 2 + (Math.abs(i) - a * SQ) ** 2;
+      }
+      A[j] = a; V[j] = v / S;
+    }
+    // シンボル数が少ないほど周波数方向に広く平滑化して推定を安定させる
+    const h = Math.round((S >= 8 ? 2 : S >= 3 ? 4 : 8) * NSC / 160);
+    const As = new Float64Array(NSC), Vs = new Float64Array(NSC);
+    for (let j = 0; j < NSC; j++) {
+      let a = 0, v = 0, n = 0;
+      for (let d = -h; d <= h; d++) if (j + d >= 0 && j + d < NSC) { a += A[j + d]; v += V[j + d]; n++; }
+      As[j] = a / n; Vs[j] = v / n;
+    }
+    const med = Float64Array.from(Vs).sort()[NSC >> 1], floor = Math.max(med * 0.1, 1e-30);
+    const B = NSC * bits, out = new Float64Array(S * B);
+    for (let p = 0; p < S; p++) for (let j = 0; j < NSC; j++) {
+      const w = As[j] / Math.max(Vs[j], floor), r = z[2 * (p * NSC + j)], i = z[2 * (p * NSC + j) + 1];
+      if (bits === 1) out[p * B + j] = w * r;
+      else { out[p * B + 2 * j] = w * r; out[p * B + 2 * j + 1] = w * i; }
+    }
+    return out;
+  }
+
+  /* ---------------- 受信: ストリーミング復調器 ----------------
+     push() で生サンプルを流し込むと、
+       1) 上昇/下降チャープの整合フィルタ(FFT overlap-save)で同期とプロファイルを検出
+       2) 以降のOFDMシンボルを到着順に「クロック差を打ち消すリサンプリング → FFT → 差動検波」
+          し、共通位相回転からクロック差(ドップラー)を追従
+       3) ヘッダ・本文をビタビ復号して CRC を検証
+     結果は onEvent コールバックで通知する。 */
+  class Receiver {
+    constructor(onEvent) {
+      this.onEvent = onEvent || (() => {});
+      this.threshold = 0.45;
+      this.isGuarded = null;                    // (frameNo) => true なら検出を無視(自己受信抑制用)
+      this.ring = new Float32Array(RB);
+      this.rho = PROFILES.map(() => new Float32Array(RHO_RB));
+      this.xr = new Float64Array(DM); this.xi = new Float64Array(DM);
+      this.cr = PROFILES.map(() => new Float64Array(DM)); this.ci = PROFILES.map(() => new Float64Array(DM));
+      this.ar = new Float64Array(DM); this.ai = new Float64Array(DM);
+      this.pre = new Float64Array(DM + 1);
+      this.sr = new Float64Array(4096); this.si = new Float64Array(4096);
+      this.reset();
+    }
+    reset() {
+      this.wpos = 0; this.frame0 = null; this.detB = 0;
+      this.state = 'search'; this.cand = null; this.fr = null;
+    }
+    frameOf(idx) { return this.frame0 === null ? idx : this.frame0 + idx; }
+
+    /** 生サンプル(Float32Array)を追加。frameNo は先頭サンプルの AudioContext フレーム番号 */
+    push(data, frameNo) {
+      if (this.frame0 === null && frameNo != null) this.frame0 = frameNo - this.wpos;
+      for (let i = 0; i < data.length; i++) this.ring[(this.wpos + i) & RMASK] = data[i];
+      this.wpos += data.length;
+      for (;;) {
+        if (this.state !== 'frame') {
+          if (this.wpos - this.detB > RB - DM) this.detB = this.wpos - DM;   // 大幅な処理遅れ時は追いつく
+          if (this.wpos >= this.detB + DM) { this.detectBlock(); continue; }
+        } else if (this.processSymbol()) continue;
+        break;
+      }
+    }
+
+    /* --- 1) 同期検出: 正規化相関 ρ = |Σ x·c*| / √(帯域内エネルギー × テンプレートエネルギー) --- */
+    detectBlock() {
+      const B = this.detB, xr = this.xr, xi = this.xi, ar = this.ar, ai = this.ai, pre = this.pre;
+      for (let m = 0; m < DM; m++) { xr[m] = this.ring[(B + m) & RMASK]; xi[m] = 0; }
+      fft(xr, xi, false);
+      PROFILES.forEach((P, k) => {                    // X · conj(C) → 各チャープとの相関
+        const cr = this.cr[k], ci = this.ci[k];
+        for (let b = 0; b < DM; b++) { cr[b] = xr[b] * P.CT_RE[b] + xi[b] * P.CT_IM[b]; ci[b] = xi[b] * P.CT_RE[b] - xr[b] * P.CT_IM[b]; }
+        fft(cr, ci, true);
+      });
+      for (let b = 0; b < DM; b++) { ar[b] = xr[b] * BAND[b]; ai[b] = xi[b] * BAND[b]; }
+      fft(ar, ai, true);                              // 帯域内の解析信号
+      pre[0] = 0;
+      for (let m = 0; m < DM; m++) pre[m + 1] = pre[m] + ar[m] * ar[m] + ai[m] * ai[m];
+      let blockMax = 0;
+      for (let t = 0; t < DH; t++) {
+        const e = pre[t + L] - pre[t], a = B + t;
+        for (let k = 0; k < PROFILES.length; k++) {
+          const rho = e > 1e-12 ? Math.min(1, 2 * Math.hypot(this.cr[k][t], this.ci[k][t]) / Math.sqrt(e * EC)) : 0;
+          this.rho[k][a & RHO_MASK] = rho;
+          if (rho > blockMax) blockMax = rho;
+          if (this.state === 'search') {
+            if (rho > this.threshold && !(this.isGuarded && this.isGuarded(this.frameOf(a)))) {
+              this.state = 'peak';
+              this.cand = { prof: k, first: a, best: a, bestRho: rho };
+            }
+          } else if (this.state === 'peak' && this.cand.prof === k && rho > this.cand.bestRho) {
+            this.cand.best = a; this.cand.bestRho = rho;
+          }
+        }
+        if (this.state === 'peak' && a >= this.cand.first + PEAK_WIN) { this.startFrame(); break; }
+      }
+      this.detB = B + DH;
+      this.onEvent({ type: 'rho', value: blockMax });
+    }
+
+    startFrame() {
+      const c = this.cand, P = PROFILES[c.prof], rho = this.rho[c.prof];
+      // 反射波が最大のこともあるので、最大ピーク手前5ms以内で50%以上の最初の極大を直接波とみなす
+      let s0 = c.best;
+      for (let a = c.best - FIRST_WIN; a < c.best; a++) {
+        const r = rho[a & RHO_MASK];
+        if (r >= 0.5 * c.bestRho && r >= rho[(a - 1) & RHO_MASK] && r >= rho[(a + 1) & RHO_MASK]) { s0 = a; break; }
+      }
+      this.state = 'frame';
+      this.fr = {
+        P, prof: c.prof, s0, rhoDet: c.bestRho, i: 0,
+        pos: s0 + L + GAP + P.WIN_OFF, // 現シンボルのFFT窓の開始位置(小数。リサンプリングで読む)
+        eps: 0, r: 1,                  // 推定クロック差 ε と読み取り速度 r = 1 + ε
+        cpe: 0,                        // 1シンボルあたりの共通位相回転(残差)
+        ypr: null, ypi: null, sig2: null, snrSc: null, sigP: 0, noiseP: 0,
+        hdrZ: new Float64Array(2 * P.NHDR * P.NSC), payZ: null, mode: -1, len: 0, S: 0,
+        pts: [], merE: 0, merN: 0,
+      };
+      this.onEvent({ type: 'sync', rho: c.bestRho, prof: c.prof });
+    }
+
+    /** 位置 pos から速度 r で N 点を読み出し(sinc補間)、FFT して使用サブキャリアを返す */
+    readSpectrum(P, pos, r) {
+      const N = P.N, re = this.sr.subarray(0, N), im = this.si.subarray(0, N), ring = this.ring;
+      for (let u = 0; u < N; u++) {
+        const x = pos + u * r, i0 = Math.floor(x), p = Math.round((x - i0) * PH);
+        if (p === 0 && r === 1) { re[u] = ring[i0 & RMASK]; im[u] = 0; continue; }
+        const base = p * 2 * HW, first = i0 - HW + 1;
+        let acc = 0;
+        for (let t = 0; t < 2 * HW; t++) acc += KTAB[base + t] * ring[(first + t) & RMASK];
+        re[u] = acc; im[u] = 0;
+      }
+      fft(re, im, false);
+      const yr = new Float64Array(P.NSC), yi = new Float64Array(P.NSC);
+      for (let j = 0; j < P.NSC; j++) { yr[j] = re[P.K0 + j]; yi[j] = im[P.K0 + j]; }
+      return [yr, yi];
+    }
+    /** 1シンボルあたりの共通位相回転(rad) → クロック差 ε */
+    static rotToEps(P, rot) { return -rot * P.N / (2 * Math.PI * P.KMID * P.NS); }
+
+    /* --- 2) OFDMシンボルを1つ処理(サンプルが揃っていなければ false) --- */
+    processSymbol() {
+      const f = this.fr, P = f.P;
+      if (this.wpos < Math.ceil(f.pos + P.N * f.r * (f.i === 1 ? 1.001 : 1)) + HW + 64) return false;
+      let [yr, yi] = this.readSpectrum(P, f.pos, f.r);
+
+      if (f.i === 1) {
+        // (a) 基準シンボル間の位相回転から初期クロック差を推定
+        let sr = 0, si = 0;
+        for (let j = 0; j < P.NSC; j++) { sr += yr[j] * f.ypr[j] + yi[j] * f.ypi[j]; si += yi[j] * f.ypr[j] - yr[j] * f.ypi[j]; }
+        f.eps = Receiver.rotToEps(P, Math.atan2(si, sr));
+        f.r = 1 + f.eps;
+        // (b) 推定した速度で基準シンボル2つを読み直す(以降はクロック差を打ち消した時間軸で処理)
+        const p0 = f.s0 + (L + GAP + P.WIN_OFF) * f.r;
+        f.pos = p0 + P.NS * f.r;
+        [f.ypr, f.ypi] = this.readSpectrum(P, p0, f.r);
+        [yr, yi] = this.readSpectrum(P, f.pos, f.r);
+        this.refPair(yr, yi);
+        f.eps += Receiver.rotToEps(P, f.cpe);        // 残差も取り込む
+        f.r = 1 + f.eps;
+        f.cpe = 0;
+      } else if (f.i >= 2) {
+        this.demod(yr, yi);
+        // クロック差(=ドップラー)追従: 残った回転の一部を ε に移して読み取り速度を更新
+        f.eps += EPS_GAIN * Receiver.rotToEps(P, f.cpe);
+        f.r = 1 + f.eps;
+        f.cpe *= 1 - EPS_GAIN;
+      }
+      f.ypr = yr; f.ypi = yi;
+      f.i++;
+      f.pos += P.NS * f.r;                            // 次シンボルの窓位置(速度 r で進める)
+      if (f.i === NREF + P.NHDR) this.decodeHeader();
+      else if (f.i > NREF + P.NHDR) {
+        if (f.i === NREF + P.NHDR + f.S) this.decodePayload();
+        else this.onEvent({ type: 'progress', done: f.i - NREF - P.NHDR, total: f.S });
+      }
+      return true;
+    }
+
+    /** 基準シンボル2つ(同一内容)から、共通位相回転の残差とサブキャリアごとの SNR を推定 */
+    refPair(yr, yi) {
+      const f = this.fr, NSC = f.P.NSC, pr = f.ypr, pi = f.ypi;
+      let sr = 0, si = 0;
+      for (let j = 0; j < NSC; j++) { sr += yr[j] * pr[j] + yi[j] * pi[j]; si += yi[j] * pr[j] - yr[j] * pi[j]; }
+      f.cpe = Math.atan2(si, sr);
+      const c = Math.cos(f.cpe), s = Math.sin(f.cpe);
+      const n2 = new Float64Array(NSC), sp = new Float64Array(NSC);
+      for (let j = 0; j < NSC; j++) {
+        const rr = pr[j] * c - pi[j] * s, ri = pr[j] * s + pi[j] * c;
+        const dr = yr[j] - rr, di = yi[j] - ri;
+        n2[j] = (dr * dr + di * di) / 2;
+        sp[j] = (yr[j] * yr[j] + yi[j] * yi[j] + pr[j] * pr[j] + pi[j] * pi[j]) / 2;
+      }
+      // 雑音は周波数方向に平滑化し、下限を設けて過信を防ぐ(CPE推定の重みと表示用)
+      const h = Math.max(2, Math.round(NSC / 40)), sig2 = new Float64Array(NSC);
+      for (let j = 0; j < NSC; j++) {
+        let a = 0, n = 0;
+        for (let d = -h; d <= h; d++) if (j + d >= 0 && j + d < NSC) { a += n2[j + d]; n++; }
+        sig2[j] = a / n;
+      }
+      const floor = Math.max(Float64Array.from(sig2).sort()[NSC >> 1] * 0.2, 1e-20);
+      f.snrSc = new Float64Array(NSC);
+      for (let j = 0; j < NSC; j++) {
+        sig2[j] = Math.max(sig2[j], floor);
+        f.snrSc[j] = 10 * Math.log10(Math.max(sp[j] - sig2[j], sig2[j] * 1e-3) / sig2[j]);
+        f.sigP += sp[j]; f.noiseP += sig2[j];
+      }
+      f.sig2 = sig2;
+    }
+
+    /** 差動検波 + 共通位相誤差(CPE)追従。位相補正後の検波値 z を保存する */
+    demod(yr, yi) {
+      const f = this.fr, P = f.P, NSC = P.NSC, isHdr = f.i < NREF + P.NHDR;
+      const bits = isHdr ? 1 : MODES[f.mode].bits;
+      const c0 = Math.cos(f.cpe), s0 = Math.sin(f.cpe);
+      const zr = new Float64Array(NSC), zi = new Float64Array(NSC);
+      let ar = 0, ai = 0;
+      for (let j = 0; j < NSC; j++) {
+        const a = yr[j] * f.ypr[j] + yi[j] * f.ypi[j], b = yi[j] * f.ypr[j] - yr[j] * f.ypi[j];  // Y·conj(Yprev)
+        const r = a * c0 + b * s0, i = b * c0 - a * s0;                                            // 予測回転を除去
+        zr[j] = r; zi[j] = i;
+        const mag = Math.hypot(r, i) + 1e-30, ur = r / mag, ui = i / mag;
+        let pr = ur * ur - ui * ui, pim = 2 * ur * ui;                                             // 2乗
+        if (bits === 2) { const t = pr * pr - pim * pim; pim = 2 * pr * pim; pr = t; }              // 4乗
+        const w = mag / f.sig2[j];
+        ar += pr * w; ai += pim * w;
+      }
+      // M乗法でデータ位相を消し、残った共通回転を推定(BPSK: 2乗で0°, QPSK(±45°系): 4乗で180°)
+      const phi = bits === 1 ? Math.atan2(ai, ar) / 2 : Math.atan2(-ai, -ar) / 4;
+      f.cpe += phi;
+      const c1 = Math.cos(phi), s1 = Math.sin(phi);
+      const zbuf = isHdr ? f.hdrZ : f.payZ, zoff = 2 * NSC * (isHdr ? f.i - NREF : f.i - NREF - P.NHDR);
+      for (let j = 0; j < NSC; j++) {
+        const r = zr[j] * c1 + zi[j] * s1, i = zi[j] * c1 - zr[j] * s1;
+        zbuf[zoff + 2 * j] = r; zbuf[zoff + 2 * j + 1] = i;   // 軟判定値は復号時にまとめて計算
+        if (!isHdr) {                                  // コンスタレーション表示と MER 計算
+          const nrm = (yr[j] * yr[j] + yi[j] * yi[j] + f.ypr[j] * f.ypr[j] + f.ypi[j] * f.ypi[j]) / 2 + 1e-30;
+          const ur = r / nrm, ui = i / nrm;
+          const ir = bits === 1 ? Math.sign(ur) : Math.sign(ur) * SQ, ii = bits === 1 ? 0 : Math.sign(ui) * SQ;
+          f.merE += (ur - ir) ** 2 + (ui - ii) ** 2; f.merN++;
+          if (f.pts.length < 6000) f.pts.push(ur, ui);
+        }
+      }
+    }
+
+    decodeHeader() {
+      const f = this.fr, P = f.P, n = P.NHDR * P.NSC, map = ilvMap(P.NHDR, P.NSC);
+      const llr = llrFromZ(P.NSC, f.hdrZ, P.NHDR, 1), soft = new Float64Array(n);
+      for (let i = 0; i < n; i++) soft[i] = llr[map[i]];
+      const hb = getBytes(viterbi(soft, n / 2), 3);
+      const mode = hb[0] >> 6, len = ((hb[0] & 0x3f) << 4) | (hb[1] >> 4);
+      if (crc8([hb[0], hb[1]]) !== hb[2] || mode > 2 || len < 1) {
+        this.onEvent({ type: 'error', reason: 'ヘッダのCRC不一致', ...this.stats() });
+        this.endFrame();
+        return;
+      }
+      f.mode = mode; f.len = len; f.S = payloadSymbols(P, len, mode);
+      f.payZ = new Float64Array(2 * f.S * P.NSC);
+      this.onEvent({ type: 'header', mode, len, prof: f.prof, total: f.S });
+    }
+
+    decodePayload() {
+      const f = this.fr, P = f.P, mode = MODES[f.mode], B = P.NSC * mode.bits;
+      const map = ilvMap(f.S, B), llr = llrFromZ(P.NSC, f.payZ, f.S, mode.bits);
+      let soft = new Float64Array(f.S * B);
+      for (let i = 0; i < soft.length; i++) soft[i] = llr[map[i]];
+      const nInfo = f.S * P.info(mode);
+      if (mode.punct) soft = depuncture(soft, mode.punct, nInfo * 2);
+      const all = getBytes(viterbi(soft, nInfo), f.len + 2);
+      const body = all.slice(0, f.len);
+      const crcRx = (all[f.len] << 8) | all[f.len + 1], crcCalc = crc16(body);
+      this.onEvent({ type: 'frame', ok: crcRx === crcCalc, bytes: body, crcRx, crcCalc, ...this.stats() });
+      this.endFrame();
+    }
+
+    stats() {
+      const f = this.fr;
+      return {
+        mode: f.mode, prof: f.prof, len: f.len, rho: f.rhoDet,
+        snr: f.noiseP > 0 ? 10 * Math.log10(Math.max(f.sigP - f.noiseP, 1e-30) / f.noiseP) : NaN,
+        mer: f.merN ? -10 * Math.log10(f.merE / f.merN) : NaN,
+        ppm: (f.eps + Receiver.rotToEps(f.P, f.cpe)) * 1e6,
+        pts: Float32Array.from(f.pts), snrSc: f.snrSc, bitsPerSc: f.mode >= 0 ? MODES[f.mode].bits : 1,
+      };
+    }
+
+    endFrame() {
+      this.detB = Math.floor(this.fr.pos);            // フレームの続きから検出を再開
+      this.state = 'search'; this.cand = null; this.fr = null;
+    }
+  }
+
+  return {
+    FS, L, GAP, F0, F1, MAX_LEN, MODES, PROFILES,
+    buildFrame, frameSamples, Receiver, crc8, crc16,
+    scFreq: (prof, j) => (PROFILES[prof].K0 + j) * PROFILES[prof].DF,
+  };
+})();
+</script>
+
+<!-- =====================================================================
+     UI / オーディオ入出力
+     ===================================================================== -->
+<script>
+'use strict';
+
+/* マイク入力の生サンプルをメインスレッドへ送る AudioWorklet(Blob URL で読み込む) */
+const WORKLET_SRC = `
+class ModemCapture extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.active = false; this.size = 2048; this.buf = new Float32Array(this.size); this.n = 0; this.start = 0;
+    this.port.onmessage = e => { this.active = !!e.data.active; this.n = 0; };
+  }
+  process(inputs) {
+    if (!this.active) return true;
+    const ch = inputs[0] && inputs[0][0];
+    const len = ch ? ch.length : 128;
+    for (let i = 0; i < len; i++) {
+      if (this.n === 0) this.start = currentFrame + i;
+      this.buf[this.n++] = ch ? ch[i] : 0;
+      if (this.n === this.size) {
+        this.port.postMessage({ frame: this.start, data: this.buf }, [this.buf.buffer]);
+        this.buf = new Float32Array(this.size); this.n = 0;
+      }
+    }
+    return true;
+  }
+}
+registerProcessor('modem-capture', ModemCapture);`;
+
+const VIEW_BAND = [17500, 20500];        // スペクトル表示帯域
+const DB_MIN = -140, DB_MAX = -10;       // スペクトル縦軸
+
+/* ---------- DOM ---------- */
+const $ = id => document.getElementById(id);
+const els = {
+  txText: $('txText'), txInfo: $('txInfo'), sendBtn: $('sendBtn'), txBar: $('txBar'), txState: $('txState'),
+  rxBtn: $('rxBtn'), rxStatus: $('rxStatus'), rxBar: $('rxBar'), micInfo: $('micInfo'),
+  profs: $('profs'), modes: $('modes'), vol: $('vol'), volVal: $('volVal'), thr: $('thr'), thrVal: $('thrVal'),
+  selfRx: $('selfRx'), digiLoop: $('digiLoop'), phyInfo: $('phyInfo'),
+  spec: $('spec'), wf: $('wf'), wfLabels: $('wfLabels'),
+  lvlBar: $('lvlBar'), lvlVal: $('lvlVal'), rhoBar: $('rhoBar'), rhoVal: $('rhoVal'), rhoThr: $('rhoThr'),
+  constel: $('constel'), scsnr: $('scsnr'), stats: $('stats'),
+  log: $('log'), clearLog: $('clearLog'), secure: $('secureNotice'), secureState: $('secureState'),
+};
+
+/* ---------- 設定値 ---------- */
+const cfg = { prof: 0, mode: 1, volume: 0.5, thr: 0.45, selfRx: true, digiLoop: false };
+
+/* ---------- オーディオ状態 ---------- */
+const S = {
+  ctx: null, ready: null, txOut: null, rxIn: null, analyser: null, sink: null, cap: null, capKind: '',
+  mic: null, micSrc: null, listening: false, loopConnected: false,
+  sending: null, txGuard: { from: -1, to: -1 },
+  spec: null, noiseFloor: 0, level: 0, rhoDisp: 0, quality: null, rxInfo: '',
+};
+
+/* ---------- 受信器 ---------- */
+const receiver = new Modem.Receiver(onRxEvent);
+// 自己受信OFFのとき、自分の送信区間(+残響0.5秒)に見つかった同期は無視する
+receiver.isGuarded = fr => !cfg.selfRx && fr >= S.txGuard.from && fr <= S.txGuard.to;
+
+/* ==========================================================================
+ *  オーディオグラフ
+ *    送信: AudioBufferSource → env → txOut(音量) → destination
+ *                                          └(デジタルループバック時)→ rxIn
+ *    受信: Mic → rxIn ─┬→ AudioWorklet(生サンプル取得) → sink(0) → destination
+ *                      └→ Analyser(表示用)              → sink
+ * ========================================================================== */
+function ensureAudio() {
+  if (!S.ready) S.ready = (async () => {
+    const ctx = new AudioContext({ sampleRate: Modem.FS, latencyHint: 'interactive' });
+    S.ctx = ctx;
+    S.txOut = ctx.createGain(); S.txOut.gain.value = cfg.volume; S.txOut.connect(ctx.destination);
+    S.rxIn = ctx.createGain();
+    S.sink = ctx.createGain(); S.sink.gain.value = 0; S.sink.connect(ctx.destination);
+    S.analyser = ctx.createAnalyser();
+    S.analyser.fftSize = 2048; S.analyser.smoothingTimeConstant = 0;
+    S.rxIn.connect(S.analyser); S.analyser.connect(S.sink);
+    S.spec = new Float32Array(S.analyser.frequencyBinCount);
+    try {
+      const url = URL.createObjectURL(new Blob([WORKLET_SRC], { type: 'application/javascript' }));
+      await ctx.audioWorklet.addModule(url);
+      const node = new AudioWorkletNode(ctx, 'modem-capture', {
+        numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1], channelCount: 1, channelCountMode: 'explicit',
+      });
+      node.port.onmessage = e => { if (S.listening) receiver.push(e.data.data, e.data.frame); };
+      S.cap = node; S.capKind = 'AudioWorklet';
+    } catch (e) {                                   // フォールバック(旧API)
+      const node = ctx.createScriptProcessor(2048, 1, 1);
+      node.onaudioprocess = ev => {
+        if (S.listening) receiver.push(new Float32Array(ev.inputBuffer.getChannelData(0)), Math.round(ev.playbackTime * ctx.sampleRate));
+      };
+      S.cap = node; S.capKind = 'ScriptProcessor';
+    }
+    S.rxIn.connect(S.cap); S.cap.connect(S.sink);
+    if (ctx.sampleRate !== Modem.FS) log('err', 'サンプルレートが48kHzではありません', `${ctx.sampleRate} Hz`);
+    applyDigitalLoop();
+    return ctx;
+  })();
+  return S.ready.then(async ctx => { await ctx.resume(); return ctx; });
+}
+function setCapture(active) { if (S.cap && S.cap.port) S.cap.port.postMessage({ active }); }
+function applyDigitalLoop() {
+  if (!S.ctx) return;
+  if (cfg.digiLoop && !S.loopConnected) { S.txOut.connect(S.rxIn); S.loopConnected = true; }
+  if (!cfg.digiLoop && S.loopConnected) { S.txOut.disconnect(S.rxIn); S.loopConnected = false; }
+}
+
+/* ==========================================================================
+ *  送信: Modem.buildFrame で波形を作り AudioBufferSource で再生
+ * ========================================================================== */
+async function sendText() {
+  if (S.sending) { abortSend(); return; }
+  const text = els.txText.value;
+  const payload = new TextEncoder().encode(text);
+  if (payload.length < 1 || payload.length > Modem.MAX_LEN) return;
+  const ctx = await ensureAudio();
+  const mode = Modem.MODES[cfg.mode], prof = Modem.PROFILES[cfg.prof];
+  const samples = Modem.buildFrame(payload, cfg.mode, cfg.prof);
+  const buf = ctx.createBuffer(1, samples.length, ctx.sampleRate);
+  buf.copyToChannel(samples, 0);
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  const env = ctx.createGain();
+  src.connect(env).connect(S.txOut);
+  const start = ctx.currentTime + 0.1, dur = samples.length / ctx.sampleRate;
+  src.start(start);
+  const f0 = Math.round(start * ctx.sampleRate);
+  S.txGuard = { from: f0 - 4800, to: f0 + samples.length + 24000 };
+  S.sending = { src, env, start, end: start + dur };
+  src.onended = () => {
+    env.disconnect();
+    if (S.sending && S.sending.src === src) { S.sending = null; updateSendUi(); }
+  };
+  updateSendUi();
+  log('tx', text, `${prof.name}・${mode.name}(${mode.mod} r=${mode.rate})/ ${payload.length} バイト / ${dur.toFixed(2)} 秒 / 実効 ${Math.round(payload.length * 8 / dur)} bps`);
+}
+function abortSend() {
+  const s = S.sending;
+  if (!s) return;
+  const now = S.ctx.currentTime;
+  s.env.gain.setValueAtTime(s.env.gain.value, now);
+  s.env.gain.linearRampToValueAtTime(0, now + 0.01);     // 10msでフェードアウト(クリック防止)
+  s.src.stop(now + 0.02);
+  S.sending = null;
+  updateSendUi();
+  log('info', '送信を中止しました');
+}
+
+/* ==========================================================================
+ *  受信開始 / 停止
+ * ========================================================================== */
+async function startListening() {
+  els.rxBtn.disabled = true;
+  try {
+    const ctx = await ensureAudio();
+    let stream = null;
+    try {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        throw new Error('getUserMedia が使えません(HTTPS または localhost で開いてください)');
+      }
+      // 高域が削られないよう、ブラウザの音声処理をすべて無効化する
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1, sampleRate: { ideal: Modem.FS } },
+        video: false,
+      });
+    } catch (e) {
+      if (!cfg.digiLoop) { log('err', 'マイクを開けませんでした', `${e.name || ''} ${e.message || e}`); return; }
+      log('info', 'マイクなしで開始(デジタルループバックのみ受信)', `${e.name || ''} ${e.message || e}`);
+    }
+    if (stream) {
+      S.mic = stream;
+      S.micSrc = ctx.createMediaStreamSource(stream);
+      S.micSrc.connect(S.rxIn);
+      const st = stream.getAudioTracks()[0].getSettings();
+      els.micInfo.textContent = `マイク: echoCancellation=${st.echoCancellation} / noiseSuppression=${st.noiseSuppression} / ` +
+        `autoGainControl=${st.autoGainControl} / ${st.sampleRate || '?'} Hz / 取込: ${S.capKind}`;
+    } else {
+      els.micInfo.textContent = `マイク: なし / 取込: ${S.capKind}`;
+    }
+    receiver.reset();
+    receiver.threshold = cfg.thr;
+    S.noiseFloor = 0;                                // 背景ノイズの推定をやり直す
+    S.listening = true;
+    setCapture(true);
+    setRxStatus('待ち受け中', 'listen');
+    els.rxBtn.textContent = '受信停止';
+    els.rxBtn.classList.add('danger');
+  } finally {
+    els.rxBtn.disabled = false;
+  }
+}
+function stopListening() {
+  S.listening = false;
+  setCapture(false);
+  if (S.micSrc) { S.micSrc.disconnect(); S.micSrc = null; }
+  if (S.mic) { S.mic.getTracks().forEach(t => t.stop()); S.mic = null; }
+  receiver.reset();
+  setRxStatus('停止中', '');
+  els.rxBar.style.width = '0';
+  els.rxBtn.textContent = '受信開始';
+  els.rxBtn.classList.remove('danger');
+}
+
+/* ==========================================================================
+ *  受信イベント処理
+ * ========================================================================== */
+function onRxEvent(ev) {
+  switch (ev.type) {
+    case 'rho':                                     // 約85ms毎の相関最大値(メーター用)
+      S.rhoDisp = Math.max(S.rhoDisp, ev.value);
+      break;
+    case 'sync':
+      setRxStatus(`同期検出 ${Modem.PROFILES[ev.prof].name} ρ=${ev.rho.toFixed(2)}`, 'sync');
+      els.rxBar.style.width = '0';
+      break;
+    case 'header':
+      setRxStatus(`受信中 0/${ev.total}(${Modem.PROFILES[ev.prof].name}・${Modem.MODES[ev.mode].name}・${ev.len}B)`, 'data');
+      S.rxInfo = `${Modem.PROFILES[ev.prof].name}・${Modem.MODES[ev.mode].name}・${ev.len}B`;
+      break;
+    case 'progress':
+      setRxStatus(`受信中 ${ev.done}/${ev.total}(${S.rxInfo})`, 'data');
+      els.rxBar.style.width = (ev.done / ev.total * 100).toFixed(1) + '%';
+      break;
+    case 'frame': {
+      showQuality(ev);
+      els.rxBar.style.width = '100%';
+      const meta = qualityText(ev);
+      if (!ev.ok) {
+        log('err', '受信エラー', `CRC不一致(受信 ${hex4(ev.crcRx)} / 計算 ${hex4(ev.crcCalc)})・${meta}`);
+        flashRx('受信エラー', 'error');
+        break;
+      }
+      try {
+        const text = new TextDecoder('utf-8', { fatal: true }).decode(ev.bytes);
+        log('rx', text, `CRC OK・${meta}`);
+        flashRx('受信完了', 'data');
+      } catch (e) {
+        log('err', '受信エラー', `UTF-8として不正・${meta}`);
+        flashRx('受信エラー', 'error');
+      }
+      break;
+    }
+    case 'error':
+      showQuality(ev);
+      log('err', '受信エラー', `${ev.reason}・${Modem.PROFILES[ev.prof].name}・同期相関 ${ev.rho.toFixed(2)}・SNR ${fmtSnr(ev.snr)} dB`);
+      flashRx('受信エラー', 'error');
+      break;
+  }
+}
+const hex4 = n => '0x' + n.toString(16).toUpperCase().padStart(4, '0');
+const fmt = (v, d = 1) => (Number.isFinite(v) ? v.toFixed(d).replace(/^-(0(\.0+)?)$/, '$1') : '--');
+const fmtSnr = v => (v > 60 ? '60超' : fmt(v));       // 雑音がほぼ無い(デジタルループバック等)ときは上限表示
+function qualityText(ev) {
+  const m = Modem.MODES[ev.mode];
+  return `${Modem.PROFILES[ev.prof].name}・${m.name} ${Math.round(m.bps)}bps / ${ev.len} バイト / SNR ${fmtSnr(ev.snr)} dB / MER ${fmt(ev.mer)} dB / 同期相関 ${ev.rho.toFixed(2)} / クロック差 ${fmt(ev.ppm, 0)} ppm`;
+}
+function flashRx(text, cls) {
+  setRxStatus(text, cls);
+  clearTimeout(flashRx.t);
+  flashRx.t = setTimeout(() => { if (S.listening && receiver.state === 'search') setRxStatus('待ち受け中', 'listen'); }, 1500);
+}
+function setRxStatus(text, cls) {
+  els.rxStatus.textContent = text;
+  els.rxStatus.className = 'status ' + (cls || '');
+}
+
+/* ==========================================================================
+ *  ログ
+ * ========================================================================== */
+function log(kind, msg, meta) {
+  const tags = { tx: '送信', rx: '受信', err: '受信エラー', info: '情報' };
+  const li = document.createElement('li');
+  li.className = 'log-item ' + kind;
+  const time = document.createElement('span');
+  time.className = 'time';
+  time.textContent = new Date().toTimeString().slice(0, 8);
+  const tag = document.createElement('span');
+  tag.className = 'tag';
+  tag.textContent = tags[kind];
+  const body = document.createElement('div');
+  body.className = 'msg';
+  body.textContent = msg;                         // textContent で挿入(HTMLとして解釈しない)
+  li.append(time, tag, body);
+  if (meta) {
+    const md = document.createElement('div');
+    md.className = 'meta';
+    md.textContent = meta;
+    li.append(md);
+  }
+  els.log.prepend(li);
+  while (els.log.children.length > 200) els.log.lastChild.remove();
+}
+
+/* ==========================================================================
+ *  描画
+ * ========================================================================== */
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+function fitCanvas(cv, cssH, useDpr) {
+  const dpr = useDpr ? (window.devicePixelRatio || 1) : 1;
+  const w = Math.max(1, Math.round(cv.clientWidth * dpr));
+  const h = Math.round((cssH || cv.clientWidth) * dpr);
+  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+  return dpr;
+}
+// OFDM 使用帯域(長/短どちらのシンボル長でもほぼ同じ 18.05〜19.92kHz)
+const OFDM_LO = Math.min(...Modem.PROFILES.map((P, i) => Modem.scFreq(i, 0) - P.DF / 2));
+const OFDM_HI = Math.max(...Modem.PROFILES.map((P, i) => Modem.scFreq(i, P.NSC - 1) + P.DF / 2));
+
+/** 背景ノイズ追従(帯域パワーの最小値を緩やかに追う)と信号強度の計算 */
+function updateLevel() {
+  if (!S.listening || !S.analyser) return;
+  S.analyser.getFloatFrequencyData(S.spec);
+  const binHz = S.ctx.sampleRate / S.analyser.fftSize;
+  let p = 0, n = 0;
+  for (let b = Math.ceil(OFDM_LO / binHz); b <= Math.floor(OFDM_HI / binHz); b++) { p += Math.pow(10, S.spec[b] / 10); n++; }
+  p = Math.max(p / n, 1e-14);                       // 完全な無音(-∞ dB)で追従値が張り付かないよう下限を設ける
+  S.noiseFloor = (!S.noiseFloor || p < S.noiseFloor) ? p : S.noiseFloor * 1.002;
+  S.level = 10 * Math.log10(p / S.noiseFloor);
+}
+
+function drawSpectrum() {
+  const cv = els.spec, g = cv.getContext('2d');
+  const dpr = fitCanvas(cv, 200, true);
+  const W = cv.width / dpr, H = cv.height / dpr;
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.fillStyle = '#0a0e13'; g.fillRect(0, 0, W, H);
+  const L = 40, R = 10, TP = 16, B = 20, pw = W - L - R, ph = H - TP - B;
+  const x = f => L + (f - VIEW_BAND[0]) / (VIEW_BAND[1] - VIEW_BAND[0]) * pw;
+  const y = db => TP + (1 - (clamp(db, DB_MIN, DB_MAX) - DB_MIN) / (DB_MAX - DB_MIN)) * ph;
+
+  // OFDM 使用帯域の網掛け
+  g.fillStyle = '#3fb6ff14'; g.fillRect(x(OFDM_LO), TP, x(OFDM_HI) - x(OFDM_LO), ph);
+  g.fillStyle = '#3fb6ff'; g.font = '10px ui-monospace, monospace'; g.textAlign = 'center';
+  g.fillText(`OFDM ${Modem.PROFILES[cfg.prof].NSC}ch(送信: ${Modem.PROFILES[cfg.prof].name})`, (x(OFDM_LO) + x(OFDM_HI)) / 2, TP - 4);
+  // グリッド
+  g.lineWidth = 1; g.textAlign = 'right';
+  for (let db = DB_MIN; db <= DB_MAX; db += 20) {
+    g.strokeStyle = '#1b232d'; g.beginPath(); g.moveTo(L, y(db)); g.lineTo(W - R, y(db)); g.stroke();
+    g.fillStyle = '#5d6b78'; g.fillText(db + '', L - 4, y(db) + 3);
+  }
+  g.textAlign = 'center';
+  for (let f = VIEW_BAND[0]; f <= VIEW_BAND[1]; f += 500) {
+    g.strokeStyle = '#1b232d'; g.beginPath(); g.moveTo(x(f), TP); g.lineTo(x(f), TP + ph); g.stroke();
+    g.fillStyle = '#5d6b78'; g.fillText((f / 1000).toFixed(1) + 'k', x(f), H - 6);
+  }
+  if (!S.listening || !S.spec) {
+    g.fillStyle = '#5d6b78'; g.font = '13px system-ui, sans-serif';
+    g.fillText('「受信開始」でスペクトルを表示します', L + pw / 2, TP + ph / 2);
+    return;
+  }
+  const binHz = S.ctx.sampleRate / S.analyser.fftSize;
+  const b0 = Math.floor(VIEW_BAND[0] / binHz), b1 = Math.ceil(VIEW_BAND[1] / binHz);
+  g.beginPath();
+  g.moveTo(x(b0 * binHz), TP + ph);
+  for (let b = b0; b <= b1; b++) g.lineTo(x(b * binHz), y(S.spec[b]));
+  g.lineTo(x(b1 * binHz), TP + ph);
+  g.closePath();
+  const grad = g.createLinearGradient(0, TP, 0, TP + ph);
+  grad.addColorStop(0, '#3fb6ff66'); grad.addColorStop(1, '#3fb6ff08');
+  g.fillStyle = grad; g.fill();
+  g.beginPath();
+  for (let b = b0; b <= b1; b++) (b === b0 ? g.moveTo : g.lineTo).call(g, x(b * binHz), y(S.spec[b]));
+  g.strokeStyle = '#7fd0ff'; g.lineWidth = 1.2; g.stroke();
+}
+
+function heat(t) {                                  // カラーマップ 0..1 → RGB
+  const st = [[0, 10, 14, 19], [0.3, 18, 58, 107], [0.55, 31, 143, 191], [0.8, 240, 192, 64], [1, 255, 255, 255]];
+  for (let i = 1; i < st.length; i++) if (t <= st[i][0]) {
+    const a = st[i - 1], b = st[i], u = (t - a[0]) / (b[0] - a[0]);
+    return [a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u, a[3] + (b[3] - a[3]) * u];
+  }
+  return [255, 255, 255];
+}
+let wfImg = null;
+function drawWaterfall() {
+  const cv = els.wf, g = cv.getContext('2d');
+  fitCanvas(cv, 130, false);
+  const W = cv.width, H = cv.height;
+  if (!S.listening || !S.spec || !S.noiseFloor) return;
+  if (!wfImg || wfImg.height !== H) wfImg = g.createImageData(1, H);
+  const binHz = S.ctx.sampleRate / S.analyser.fftSize, nDb = 10 * Math.log10(S.noiseFloor);
+  for (let yy = 0; yy < H; yy++) {
+    const f = VIEW_BAND[1] - (yy + 0.5) / H * (VIEW_BAND[1] - VIEW_BAND[0]);
+    const [r, gg, b] = heat(clamp((S.spec[Math.round(f / binHz)] - nDb) / 45, 0, 1));
+    const o = yy * 4;
+    wfImg.data[o] = r; wfImg.data[o + 1] = gg; wfImg.data[o + 2] = b; wfImg.data[o + 3] = 255;
+  }
+  g.drawImage(cv, -1, 0);
+  g.putImageData(wfImg, W - 1, 0);
+}
+
+function drawMeters() {
+  els.rhoThr.style.left = (cfg.thr * 100) + '%';
+  if (!S.listening) {
+    els.lvlBar.style.width = '0'; els.lvlVal.textContent = '-- dB';
+    els.rhoBar.style.width = '0'; els.rhoVal.textContent = '--';
+    return;
+  }
+  els.lvlBar.style.width = clamp(S.level / 50 * 100, 0, 100) + '%';
+  els.lvlVal.textContent = `${S.level.toFixed(1)} dB`;
+  els.rhoBar.style.width = clamp(S.rhoDisp * 100, 0, 100) + '%';
+  els.rhoBar.classList.toggle('hit', S.rhoDisp > cfg.thr);
+  els.rhoVal.textContent = S.rhoDisp.toFixed(2);
+  S.rhoDisp *= 0.97;                                // ピークホールドを緩やかに下げる
+}
+
+/** 受信品質パネル(コンスタレーション・サブキャリアSNR・数値) */
+function showQuality(ev) { S.quality = ev; drawQuality(); }
+function drawQuality() {
+  const q = S.quality;
+  // コンスタレーション
+  {
+    const cv = els.constel, g = cv.getContext('2d');
+    const dpr = fitCanvas(cv, null, true), W = cv.width / dpr, c = W / 2, sc = W * 0.3;
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.fillStyle = '#0a0e13'; g.fillRect(0, 0, W, W);
+    g.strokeStyle = '#1f2833'; g.beginPath(); g.moveTo(0, c); g.lineTo(W, c); g.moveTo(c, 0); g.lineTo(c, W); g.stroke();
+    g.beginPath(); g.arc(c, c, sc, 0, Math.PI * 2); g.stroke();
+    if (q && q.pts && q.pts.length) {
+      g.fillStyle = q.bitsPerSc === 1 ? '#7ee08a55' : '#3fb6ff55';
+      for (let i = 0; i < q.pts.length; i += 2) {
+        const px = c + clamp(q.pts[i], -1.6, 1.6) * sc, py = c - clamp(q.pts[i + 1], -1.6, 1.6) * sc;
+        g.fillRect(px - 1, py - 1, 2, 2);
+      }
+    } else {
+      g.fillStyle = '#5d6b78'; g.font = '12px system-ui, sans-serif'; g.textAlign = 'center';
+      g.fillText('受信後に表示', c, c - 8);
+    }
+  }
+  // サブキャリア別 SNR
+  {
+    const cv = els.scsnr, g = cv.getContext('2d');
+    const dpr = fitCanvas(cv, 150, true), W = cv.width / dpr, H = cv.height / dpr;
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.fillStyle = '#0a0e13'; g.fillRect(0, 0, W, H);
+    const L = 30, B = 18, TP = 8, pw = W - L - 6, ph = H - B - TP, maxDb = 40;
+    g.font = '10px ui-monospace, monospace'; g.textAlign = 'right';
+    for (let d = 0; d <= maxDb; d += 10) {
+      const yy = TP + ph - d / maxDb * ph;
+      g.strokeStyle = '#1b232d'; g.beginPath(); g.moveTo(L, yy); g.lineTo(W - 6, yy); g.stroke();
+      g.fillStyle = '#5d6b78'; g.fillText(d + '', L - 4, yy + 3);
+    }
+    g.textAlign = 'center';
+    const prof = q ? q.prof : cfg.prof, NSC = Modem.PROFILES[prof].NSC;
+    [0, 0.25, 0.5, 0.75, 1].forEach(t => {
+      const j = Math.round(t * (NSC - 1));
+      g.textAlign = t === 0 ? 'left' : t === 1 ? 'right' : 'center';   // 両端のラベルがはみ出さないように
+      g.fillText((Modem.scFreq(prof, j) / 1000).toFixed(2), t === 0 ? L : t === 1 ? L + pw : L + (j + 0.5) / NSC * pw, H - 5);
+    });
+    if (q && q.snrSc) {
+      const bw = pw / NSC, gap = bw > 4 ? 1 : 0;   // 本数が多いときは隙間なしで描く
+      for (let j = 0; j < NSC; j++) {
+        const v = q.snrSc[j], h = clamp(v / maxDb, 0, 1) * ph;
+        g.fillStyle = v >= 15 ? '#3fd09a' : v >= 8 ? '#ffb547' : '#ff6b6b';
+        g.fillRect(L + j * bw + gap, TP + ph - h, Math.max(bw - 2 * gap, 0.8), h);
+      }
+    }
+  }
+  // 数値
+  const items = q ? [
+    ['シンボル長', `${Modem.PROFILES[q.prof].name}(${Modem.PROFILES[q.prof].NSC}本)`],
+    ['モード', q.mode >= 0 ? `${Modem.MODES[q.mode].name} ${Modem.MODES[q.mode].mod}` : '--'],
+    ['同期相関', q.rho.toFixed(2)], ['SNR', `${fmtSnr(q.snr)} dB`], ['MER', `${fmt(q.mer)} dB`],
+    ['クロック差', `${fmt(q.ppm, 0)} ppm`], ['結果', q.type === 'frame' ? (q.ok ? 'CRC OK' : 'CRC NG') : 'ヘッダNG'],
+  ] : [['状態', '未受信']];
+  els.stats.innerHTML = '';
+  for (const [k, v] of items) {
+    const d = document.createElement('div');
+    d.className = 'stat';
+    const a = document.createElement('div'); a.textContent = k;
+    const b = document.createElement('div'); b.textContent = v;
+    d.append(a, b); els.stats.append(d);
+  }
+}
+
+/** 送信UI */
+function updateSendUi() {
+  const bytes = new TextEncoder().encode(els.txText.value).length;
+  const ok = bytes >= 1 && bytes <= Modem.MAX_LEN;
+  const dur = ok ? Modem.frameSamples(bytes, cfg.mode, cfg.prof) / Modem.FS : 0;
+  els.txInfo.innerHTML = '';
+  const span = document.createElement('span');
+  span.textContent = `${bytes} / ${Modem.MAX_LEN} バイト` + (ok ? `・${dur.toFixed(2)} 秒・実効 ${Math.round(bytes * 8 / dur)} bps` : '');
+  if (bytes > Modem.MAX_LEN) span.className = 'over';
+  els.txInfo.append(span);
+  if (S.sending) {
+    els.sendBtn.textContent = '送信中止'; els.sendBtn.classList.add('danger'); els.sendBtn.disabled = false;
+  } else {
+    els.sendBtn.textContent = '送信'; els.sendBtn.classList.remove('danger'); els.sendBtn.disabled = !ok;
+    els.txBar.style.width = '0'; els.txState.textContent = '待機中';
+  }
+}
+function drawTxProgress() {
+  const s = S.sending;
+  if (!s) return;
+  const p = clamp((S.ctx.currentTime - s.start) / (s.end - s.start), 0, 1);
+  els.txBar.style.width = (p * 100).toFixed(1) + '%';
+  els.txState.textContent = `送信中… ${(p * 100).toFixed(0)}%`;
+}
+
+function renderLoop() {
+  updateLevel();
+  drawSpectrum();
+  drawWaterfall();
+  drawMeters();
+  drawTxProgress();
+  requestAnimationFrame(renderLoop);
+}
+
+/* ==========================================================================
+ *  UI イベント
+ * ========================================================================== */
+Modem.PROFILES.forEach((P, i) => {                  // シンボル長選択ボタン
+  const lb = document.createElement('label');
+  const use = i === 0 ? '端末を置いて使う(既定)' : '手持ち・移動時に';
+  lb.innerHTML = `<input type="radio" name="prof" value="${i}"${i === cfg.prof ? ' checked' : ''}>` +
+    `<span class="seg"><b>${P.name}</b><span>${(P.NS / Modem.FS * 1000).toFixed(1)} ms・${P.NSC}本<br>${P.desc}<br>${use}</span></span>`;
+  els.profs.append(lb);
+});
+Modem.MODES.forEach((m, i) => {                     // モード選択ボタン
+  const lb = document.createElement('label');
+  lb.innerHTML = `<input type="radio" name="mode" value="${i}"${i === cfg.mode ? ' checked' : ''}>` +
+    `<span class="seg"><b>${m.name}</b><span>${Math.round(m.bps)} bps<br>${m.mod} r=${m.rate}</span></span>`;
+  els.modes.append(lb);
+});
+function syncSettings() {
+  cfg.prof = +document.querySelector('input[name=prof]:checked').value;
+  cfg.mode = +document.querySelector('input[name=mode]:checked').value;
+  cfg.volume = els.vol.value / 100;
+  cfg.thr = +els.thr.value;
+  cfg.selfRx = els.selfRx.checked;
+  cfg.digiLoop = els.digiLoop.checked;
+  receiver.threshold = cfg.thr;
+  els.volVal.textContent = `${els.vol.value} %`;
+  els.thrVal.textContent = cfg.thr.toFixed(2);
+  if (S.txOut) S.txOut.gain.setTargetAtTime(cfg.volume, S.ctx.currentTime, 0.02);
+  applyDigitalLoop();
+  updatePhyInfo();
+  updateSendUi();
+}
+els.sendBtn.addEventListener('click', sendText);
+els.txText.addEventListener('input', updateSendUi);
+els.txText.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendText(); } });
+els.rxBtn.addEventListener('click', () => (S.listening ? stopListening() : startListening()));
+els.clearLog.addEventListener('click', () => { els.log.innerHTML = ''; });
+[els.vol, els.thr, els.selfRx, els.digiLoop, els.profs, els.modes].forEach(el => el.addEventListener('input', syncSettings));
+window.addEventListener('resize', drawQuality);
+
+// 安全なコンテキスト(HTTPS / localhost)かどうかを表示
+if (window.isSecureContext && navigator.mediaDevices) {
+  els.secure.classList.add('ok');
+  els.secureState.textContent = '→ 現在のページは安全なコンテキストです(マイク利用可)。';
+} else {
+  els.secure.classList.add('bad');
+  els.secureState.textContent = '→ 現在のページは安全なコンテキストではないため、マイクを使えません。';
+}
+// ウォーターフォールの周波数ラベル
+[18000, 18500, 19000, 19500, 20000].forEach(f => {
+  const s = document.createElement('span');
+  s.style.top = `${(VIEW_BAND[1] - f) / (VIEW_BAND[1] - VIEW_BAND[0]) * 100}%`;
+  s.textContent = (f / 1000).toFixed(1) + 'k';
+  els.wfLabels.append(s);
+});
+/** 選択中のシンボル長の物理層パラメータ表示 */
+function updatePhyInfo() {
+  const P = Modem.PROFILES[cfg.prof], up = P.dir > 0;
+  els.phyInfo.textContent =
+    `OFDM: FFT ${P.N}点 / CP ${P.CP} / シンボル ${(P.NS / Modem.FS * 1000).toFixed(2)} ms / ` +
+    `サブキャリア ${P.NSC}本(${P.DF.toFixed(2)} Hz間隔)${(Modem.scFreq(cfg.prof, 0) / 1000).toFixed(2)}〜` +
+    `${(Modem.scFreq(cfg.prof, P.NSC - 1) / 1000).toFixed(2)} kHz / 同期チャープ ` +
+    `${(up ? Modem.F0 : Modem.F1) / 1000}→${(up ? Modem.F1 : Modem.F0) / 1000} kHz ${(Modem.L / Modem.FS * 1000).toFixed(0)} ms`;
+}
+
+syncSettings();
+drawQuality();
+log('info', '準備完了。「受信開始」でマイク待ち受け、テキストを入力して「送信」で再生します。');
+requestAnimationFrame(renderLoop);
+</script>
+</body>
+</html>
