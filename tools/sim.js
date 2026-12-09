@@ -479,6 +479,59 @@ if (which === 'all' || which === 'duplex') {
   console.log(`duplex: ${pass} 合格 / ${fail} 不合格`);
   if (fail) process.exitCode = 1;
 }
+if (which === 'all' || which === 'file') {
+  console.log('== メッセージの中身(テキスト / ファイル)の機能確認');
+  let pass = 0, fail = 0;
+  const check = (name, cond, info = '') => { if (cond) pass++; else fail++; console.log(`${cond ? 'PASS' : 'FAIL'} ${name}${info ? ' ' + info : ''}`); };
+  const same = (a, b) => Buffer.from(a).equals(Buffer.from(b));
+  const isFile = (c, name, data) => c.kind === 'file' && c.name === name && same(c.data, data);
+  const nbytes = s => enc(s).length;
+
+  {
+    const cases = [['a.txt', randBytes(100)], ['日本語のファイル名 (1).pdf', randBytes(1000)], ['空.bin', new Uint8Array(0)],
+      ['先頭が0xFF.dat', Uint8Array.of(0xff, 0xff, 0x00)], ['', randBytes(5)], ['🎵.mp3', randBytes(3)]];
+    const ok = cases.every(([n, d]) => { const m = Modem.encodeFile(n, d); return m[0] === 0xff && m.length === 2 + nbytes(n) + d.length && isFile(Modem.decodeContent(m), n, d); });
+    check('ファイルの符号化と復号(0 バイト・先頭が 0xFF のデータ・空の名前・絵文字の名前を含む)', ok);
+  }
+  {
+    const name = 'あ'.repeat(100) + '.jpeg', m = Modem.encodeFile(name, Uint8Array.of(1, 2)), c = Modem.decodeContent(m);
+    const emoji = '🎵'.repeat(70), ce = Modem.decodeContent(Modem.encodeFile(emoji, new Uint8Array(0)));
+    check(`長い名前(${nbytes(name)} バイト)は ${Modem.FILE_NAME_MAX} バイト以内に縮め、拡張子を残し、文字の途中で切らない`,
+      m[1] <= Modem.FILE_NAME_MAX && c.name === 'あ'.repeat(83) + '.jpeg' && ce.name === '🎵'.repeat(63) && same(c.data, [1, 2]),
+      `${c.name.length} 文字・${nbytes(c.name)} バイト / 絵文字 ${nbytes(ce.name)} バイト`);
+  }
+  {
+    const t = Modem.decodeContent(enc('こんにちは')), bad = Modem.decodeContent(Uint8Array.of(0xe3, 0x81));
+    const f1 = Modem.decodeContent(Uint8Array.of(0xff)), f2 = Modem.decodeContent(Uint8Array.of(0xff, 5, 0x41, 0x42));
+    const f3 = Modem.decodeContent(Uint8Array.of(0xff, 2, 0x41, 0x42));
+    check('テキストはそのまま UTF-8 として読み、不正な UTF-8・名前の長さが合わないファイルは誤りにする',
+      t.kind === 'text' && t.text === 'こんにちは' && bad.kind === 'error' && /UTF-8/.test(bad.reason)
+      && f1.kind === 'error' && f2.kind === 'error' && isFile(f3, 'AB', new Uint8Array(0)));
+  }
+  {
+    const cases = [['photo.png', 'photo.png'], ['../../etc/passwd', '_.._etc_passwd'], ['a\\b:c*?"<>|.txt', 'a_b_c______.txt'],
+      ['報告書\u202efdp.exe', '報告書_fdp.exe'], ['x\u0000\u001f\u007f.bin', 'x___.bin'], ['  .hidden. ', 'hidden'],
+      ['', 'received-file'], ['...', 'received-file'], ['日本語 ファイル.txt', '日本語 ファイル.txt']];
+    const bad = cases.filter(([a, b]) => Modem.safeFileName(a) !== b);
+    check('受け取った名前の無害化(パスの区切り・制御文字・向きを変える文字・両端のドット)', !bad.length,
+      bad.map(([a]) => `${JSON.stringify(a)} → ${JSON.stringify(Modem.safeFileName(a))}`).join(' '));
+  }
+  // 通信路を通す: 片方向(パケット形式 v1)と双方向(v2)で、受信側が組み立てたメッセージからファイルを取り出す
+  {
+    const data = randBytes(1200), msg = Modem.encodeFile('測定データ.csv', data);
+    const r = runOnce({ bytes: msg, mode: 1, prof: 0, snr: 15 }), c = r.msg && Modem.decodeContent(r.msg.bytes);
+    check('片方向: 1200 バイトのファイル(6パケット)を受信して取り出す', r.ok && isFile(c, '測定データ.csv', data), `${r.pkts}/${r.nFrames} パケット`);
+  }
+  {
+    const data = randBytes(1500), msg = Modem.encodeFile('写真.jpg', data);
+    const r = duplexRun({ msgs: [{ from: 'A', at: 0.5, bytes: msg }], ab: { snr: 15, drop: i => i.kind === 'data' && i.seq === 2 && i.n === 1 }, ba: { snr: 15 }, maxT: 60 });
+    const x = r.res[0], m = r.ev.B.find(e => e.type === 'message'), c = m && Modem.decodeContent(m.bytes);
+    check('双方向: 1500 バイトのファイル(7パケット)を、欠けたパケットを再送して届ける', x.delivered && x.received && isFile(c, '写真.jpg', data) && x.retrans >= 1,
+      `${x.elapsed !== null ? x.elapsed.toFixed(1) + '秒' : '-'}・再送 ${x.retrans}`);
+  }
+  console.log(`file: ${pass} 合格 / ${fail} 不合格`);
+  if (fail) process.exitCode = 1;
+}
 if (which === 'all' || which === 'arq') {
   // 片方向(送りっぱなし)と双方向(再送あり)で、長いメッセージが届く割合と時間を比べる
   const MN = ['堅牢', '標準', '高速'];
@@ -580,3 +633,63 @@ if (which === 'modesweep') {
     console.log(`${name}: ${cells.join('  |  ')}`);
   }
 }
+
+/* ---- 圧縮。CompressionStream(非同期)を使うので、ほかの項目がすべて終わってから実行する ---- */
+if (which === 'all' || which === 'compress') (async () => {
+  console.log('== 圧縮(機能確認)');
+  let pass = 0, fail = 0;
+  const check = (name, cond, info = '') => { if (cond) pass++; else fail++; console.log(`${cond ? 'PASS' : 'FAIL'} ${name}${info ? ' ' + info : ''}`); };
+  const same = (a, b) => Buffer.from(a).equals(Buffer.from(b));
+  const deflate = async b => new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer());
+  const zipped = (z, more = []) => Uint8Array.from([Modem.ZIP_MARK, ...z, ...more]);
+  const jp = enc(Array.from({ length: 40 }, (_, i) => `${i + 1}. 超音波で送る日本語の文です。圧縮の試験をしています。`).join('\n'));
+  const csv = enc(Array.from({ length: 150 }, (_, i) => `2026-12-09T10:${String(i % 60).padStart(2, '0')}:00,${(20 + Math.sin(i) * 3).toFixed(2)}`).join('\n'));
+  {
+    const m = await Modem.packMessage(jp), u = await Modem.unpackMessage(m);
+    const f = Modem.encodeFile('温度.csv', csv), fm = await Modem.packMessage(f), fu = await Modem.unpackMessage(fm), fc = fu.content && Modem.decodeContent(fu.content);
+    check('縮む文とファイルは 0xFE + deflate-raw にし、展開すると元に戻る', m[0] === 0xfe && m.length < jp.length && u.packed === m.length && same(u.content, jp)
+      && fm[0] === 0xfe && fc.kind === 'file' && fc.name === '温度.csv' && same(fc.data, csv),
+      `文 ${jp.length} → ${m.length} バイト / ファイル ${f.length} → ${fm.length} バイト`);
+  }
+  {
+    const cases = [enc('こんにちは'), enc('A'), randBytes(2000), Modem.encodeFile('空.txt', new Uint8Array(0))];
+    const out = await Promise.all(cases.map(c => Modem.packMessage(c)));
+    const back = await Promise.all(cases.map(c => Modem.unpackMessage(c)));
+    check('縮まないもの(短文・乱数・空のファイル)は圧縮せずにそのまま送り、受信側もそのまま読む',
+      out.every((m, i) => m === cases[i]) && back.every((u, i) => u.packed === 0 && u.content === cases[i]));
+  }
+  {
+    const atMax = await Modem.packMessage(new Uint8Array(Modem.MAX_CONTENT).fill(0x41));
+    const bomb = await Modem.packMessage(new Uint8Array(Modem.MAX_CONTENT + 1));
+    const t0 = Date.now(), ub = await Modem.unpackMessage(bomb), ms = Date.now() - t0, ua = await Modem.unpackMessage(atMax);
+    check(`展開した大きさが上限(${Modem.MAX_CONTENT} バイト)を超える圧縮爆弾は打ち切る。上限ちょうどは展開できる`,
+      /大きすぎる/.test(ub.error || '') && ua.content && ua.content.length === Modem.MAX_CONTENT, `爆弾 ${bomb.length} バイト・${ms}ms`);
+  }
+  {
+    const m = await Modem.packMessage(jp);
+    const bad = [
+      ['壊れたデータ', Uint8Array.of(0xfe, 1, 2, 3, 4)],
+      ['途中で切れたデータ', m.subarray(0, m.length - 3)],
+      ['空の中身', zipped(await deflate(new Uint8Array(0)))],
+      ['二重の圧縮', zipped(await deflate(m))],
+    ];
+    const res = await Promise.all(bad.map(([, b]) => Modem.unpackMessage(b)));
+    check('壊れた・途中で切れた圧縮データ、空の中身、二重の圧縮は誤りにする', res.every(u => /圧縮データが不正/.test(u.error || '')),
+      bad.map(([n], i) => `${n}: ${res[i].error || 'OK'}`).join(' / '));
+  }
+  // 通信路を通す: 片方向と双方向で、圧縮したメッセージを届けて展開する
+  {
+    const m = await Modem.packMessage(jp);
+    const r = runOnce({ bytes: m, mode: 1, prof: 0, snr: 15 }), u = r.msg && await Modem.unpackMessage(r.msg.bytes);
+    check(`片方向: 圧縮した文(${jp.length} → ${m.length} バイト)を届けて展開`, r.ok && u && same(u.content, jp), `${r.pkts}/${r.nFrames} パケット`);
+  }
+  {
+    const f = Modem.encodeFile('温度.csv', csv), m = await Modem.packMessage(f);
+    const r = duplexRun({ msgs: [{ from: 'A', at: 0.5, bytes: m }], ab: { snr: 15, drop: i => i.kind === 'data' && i.seq === 1 && i.n === 1 }, ba: { snr: 15 }, maxT: 60 });
+    const x = r.res[0], ev = r.ev.B.find(e => e.type === 'message'), u = ev && await Modem.unpackMessage(ev.bytes), c = u && u.content && Modem.decodeContent(u.content);
+    check(`双方向: 圧縮したファイル(${f.length} → ${m.length} バイト)を、欠けたパケットを再送して届けて展開`,
+      x.delivered && x.received && c && c.kind === 'file' && same(c.data, csv) && x.retrans >= 1, `${x.elapsed !== null ? x.elapsed.toFixed(1) + '秒' : '-'}・再送 ${x.retrans}`);
+  }
+  console.log(`compress: ${pass} 合格 / ${fail} 不合格`);
+  if (fail) process.exitCode = 1;
+})();
