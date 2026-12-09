@@ -5,13 +5,16 @@
 //   node tools/e2e.js long-acoustic [atten] [noise]   擬似音響チャネルで長文
 //   node tools/e2e.js guard                    自己受信OFFで自分の送信を無視するか
 //   node tools/e2e.js abort                    送信中止(残りのパケットが再生されないこと)
-//   node tools/e2e.js duplex [atten] [noise]    双方向: ページ内に仮想の相手局を作り、再送・送達確認・相手からの受信・中止を確かめる
+//   node tools/e2e.js file                     ファイルの送受信(デジタルループバック): 選択・送信・ダウンロードリンク・保存した中身
+//   node tools/e2e.js duplex [atten] [noise]    双方向: ページ内に仮想の相手局を作り、再送・送達確認・相手からの受信・中止・ファイルを確かめる
 //                                              atten / noise を付けると擬似音響経路(両方向)を通す
 //   上の duplex 以外は、通信方式を「片方向」にして試す
 //   最後の引数を *.png にすると、終了時の画面を保存する
 // 事前にリポジトリ直下で HTTP サーバを起動しておく(例: python3 -m http.server 8765)。
 // URL は環境変数 E2E_URL で変更できる。
 const { chromium } = require('playwright');
+const fs = require('fs');
+const crypto = require('crypto');
 const URL = process.env.E2E_URL || 'http://localhost:8765/ultrasonic-text.html';
 const scenario = process.argv[2] || 'digital';
 // 音の経路: digital(デジタルループバック)か acoustic(擬似音響経路)。long / long-acoustic は長文を送る
@@ -30,6 +33,9 @@ const TEXTS = scenario.startsWith('long')
 (async () => {
   const browser = await chromium.launch({
     args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--autoplay-policy=no-user-gesture-required'],
+    // Linux の Chromium は保存するファイル名をロケールの文字コードに変換する。C ロケール(ASCII)だと日本語の名前が
+    // 「download」に置き換わるので、ファイルの試験のために UTF-8 のロケールで起動する
+    env: { ...process.env, LANG: process.env.LANG || 'C.UTF-8' },
   });
   const page = await browser.newPage({ viewport: { width: 1280, height: 1000 } });
   const errors = [];
@@ -49,6 +55,10 @@ const TEXTS = scenario.startsWith('long')
 
   if (scenario === 'duplex') {
     await duplexTest(page, pick, { atten: num(3), noise: num(4) });
+    return finish(browser, page, errors);
+  }
+  if (scenario === 'file') {
+    await fileTest(page, pick, lastLog, errors);
     return finish(browser, page, errors);
   }
   await pick('link', 0);                          // 以下は片方向で試す
@@ -193,7 +203,7 @@ async function duplexTest(page, pick, { atten, noise }) {
     });
     const lb = B.link = new Modem.Link({
       newId: () => crypto.getRandomValues(new Uint16Array(1))[0],
-      onEvent: ev => B.ev.push(ev.type === 'message' ? { type: 'message', ok: ev.ok, text: new TextDecoder().decode(ev.bytes), id: ev.id } : { ...ev, bytes: undefined }),
+      onEvent: ev => B.ev.push(ev.type === 'message' ? { type: 'message', ok: ev.ok, text: new TextDecoder().decode(ev.bytes), bytes: ev.bytes, id: ev.id } : { ...ev, bytes: undefined }),
       transmit: (frames, at) => {
         const f0 = Math.max(Math.ceil(at), Math.ceil((ctx.currentTime + 0.05) * sr));
         let t = f0;
@@ -268,5 +278,118 @@ async function duplexTest(page, pick, { atten, noise }) {
     const st = await page.evaluate(() => ({ dtx: !!S.dtx, playing: !!S.linkPlayer, btn: els.sendBtn.textContent, turns: __A.filter(e => e.type === 'turn').length, fail: __A.find(e => e.type === 'txfail') }));
     result(!st.dtx && !st.playing && st.btn === '送信' && st.turns === turns0 && st.fail, '送信中止(以後は送らない)', JSON.stringify(st));
   }
+  // 4) A → B: ファイルを選んで送る。B が組み立てたメッセージからファイルを取り出して比べる
+  {
+    const name = '双方向の試験データ.bin', data = crypto.randomBytes(1000);
+    await page.evaluate(() => { __B.ev = []; __B.dropSync = 0; __A.length = 0; });
+    await page.setInputFiles('#fileInput', { name, mimeType: 'application/octet-stream', buffer: data });
+    const n0 = (await logs()).length;
+    await page.click('#sendBtn');
+    await page.waitForFunction(() => S.dtx, null, { timeout: 10000, polling: 50 });   // ファイルを読んでから送信を始める
+    await page.waitForFunction(() => !S.dtx, null, { timeout: 120000, polling: 200 });
+    await page.waitForTimeout(500);
+    const got = await page.evaluate(() => __B.ev.filter(e => e.type === 'message').map(e => {
+      const c = Modem.decodeContent(e.bytes);
+      return { ok: e.ok, kind: c.kind, name: c.name, data: c.data ? [...c.data] : null };
+    }));
+    const L = (await logs()).slice(0, (await logs()).length - n0), ack = L.find(l => l.cls === 'ack');
+    const tx = L.find(l => l.cls === 'tx');
+    const pass = !!ack && got.length === 1 && got[0].kind === 'file' && got[0].name === name && Buffer.from(got[0].data).equals(data)
+      && tx && tx.msg.includes(name);
+    result(pass, 'A→B ファイル(1000 バイト)', `${ack ? ack.meta : JSON.stringify(L.slice(0, 2))} / B: ${got.map(g => `${g.kind} ${g.name} ${g.data && g.data.length}B`).join(', ')}`);
+    await page.click('#fileClear');
+  }
+  // 5) B → A: 相手から届いたファイルを、A のログのダウンロードリンクから保存して比べる
+  {
+    const name = '相手局からのファイル.dat', data = crypto.randomBytes(800);
+    await page.evaluate(([name, d]) => { __B.ev = []; __B.link.send(Modem.encodeFile(name, Uint8Array.from(d)), { mode: 'auto', prof: 0 }); }, [name, [...data]]);
+    await page.waitForFunction(() => __B.ev.some(e => e.type === 'delivered' || e.type === 'txfail'), null, { timeout: 60000, polling: 200 }).catch(() => {});
+    await page.waitForTimeout(500);
+    const d = await page.evaluate(() => __B.ev.find(e => e.type === 'delivered' || e.type === 'txfail'));
+    const rx = (await logs()).find(l => l.cls === 'rx');
+    const dl = rx && rx.msg.includes(name) ? await download(page, '#log li.rx a.dl') : null;
+    result(d && d.type === 'delivered' && dl && dl.name === name && dl.bytes.equals(data), 'B→A ファイルを受信し、ダウンロードリンクから保存',
+      `${d ? d.type + ' ' + (d.dur || 0).toFixed(1) + '秒' : '結果なし'} | ${rx ? rx.msg + ' | ' + rx.meta : ''} | 保存 ${dl ? `${dl.name} ${dl.bytes.length}B` : 'なし'}`);
+  }
   console.log(`duplex${acoustic ? `(擬似音響 ${atten} / ${noise})` : ''}: ${ok}/${n}`);
+}
+
+/** ログのダウンロードリンクを押し、保存されたファイルの名前と中身を返す */
+async function download(page, sel) {
+  const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 5000 }), page.click(sel)]);
+  return { name: dl.suggestedFilename(), bytes: fs.readFileSync(await dl.path()) };
+}
+
+/* ==========================================================================
+ *  ファイルの送受信(片方向・デジタルループバック)
+ *    選んだファイルを送り、受信ログのファイル名・大きさ・ダウンロードリンクと、保存した中身を確かめる。
+ *    名前の無害化、0 バイトのファイル、ファイル選択中の Ctrl+Enter、選択の解除、ログのクリアでの URL の解放も見る
+ * ========================================================================== */
+async function fileTest(page, pick, lastLog, errors) {
+  await pick('link', 0);
+  await page.check('#digiLoop');
+  await page.click('#rxBtn');
+  await page.waitForFunction(() => S.listening, null, { timeout: 5000 });
+  let ok = 0, n = 0;
+  const result = (pass, name, info) => { n++; if (pass) ok++; console.log(pass ? 'PASS' : 'FAIL', name, info); };
+  const txCount = () => page.evaluate(() => document.querySelectorAll('#log li.tx').length);
+  /** 送信の操作をして、送り終わって受信の結果がログに出るまで待つ */
+  const sendAndWait = async act => {
+    const n0 = await txCount();
+    await act();
+    await page.waitForFunction(n0 => document.querySelectorAll('#log li.tx').length > n0, n0, { timeout: 10000, polling: 50 });
+    await page.waitForFunction(() => !S.sending, null, { timeout: 120000, polling: 50 });
+    await page.waitForFunction(() => { const li = document.querySelector('#log li'); return li && !li.className.includes('tx'); }, null, { timeout: 3000, polling: 20 }).catch(() => {});
+    await page.waitForFunction(() => !S.rxMsg && receiver.state === 'search', null, { timeout: 8000, polling: 50 }).catch(() => {});
+  };
+  const CASES = [
+    { name: '測定データ 2026-12.bin', size: 1500, prof: 0, mode: 2 },                     // 7パケット
+    { name: 'empty.txt', size: 0, prof: 1, mode: 1, ctrlEnter: true },                      // 0 バイト。× ボタンにフォーカスして Ctrl+Enter
+    { name: '請求書\u202efdp.exe', size: 300, prof: 0, mode: 0, expect: '請求書_fdp.exe' }, // 向きを変える文字で拡張子を偽装した名前
+  ];
+  for (const c of CASES) {
+    await pick('prof', c.prof); await pick('mode', c.mode);
+    const data = crypto.randomBytes(c.size), want = c.expect || c.name;
+    await page.setInputFiles('#fileInput', { name: c.name, mimeType: 'application/octet-stream', buffer: data });
+    const ui = await page.evaluate(() => ({ disabled: els.txText.disabled, chip: !els.fileChip.hidden, name: els.fileName.textContent, info: els.txInfo.textContent }));
+    await sendAndWait(async () => {
+      if (c.ctrlEnter) { await page.focus('#fileClear'); await page.keyboard.press('Control+Enter'); }
+      else await page.click('#sendBtn');
+    });
+    const l = await lastLog();
+    const link = await page.evaluate(() => { const a = document.querySelector('#log li a.dl'); return a && { href: a.href, download: a.download, name: a.closest('li').querySelector('.fname').textContent }; });
+    const dl = l.cls.includes('rx') && link ? await download(page, '#log li:first-child a.dl') : null;
+    const still = await page.evaluate(() => !els.fileChip.hidden && els.txText.disabled);
+    const pass = ui.disabled && ui.chip && ui.name === c.name && /ファイル名を含む/.test(ui.info) && l.cls.includes('rx') && link
+      && link.href.startsWith('blob:') && link.name === want && link.download === want && dl && dl.name === want && dl.bytes.equals(data) && still;
+    result(pass, `prof${c.prof} mode${c.mode} ${JSON.stringify(c.name)} ${c.size}B${c.ctrlEnter ? '(Ctrl+Enter)' : ''}`,
+      `[${ui.info}] → ${JSON.stringify(l.msg)} | 保存 ${dl ? `${dl.name} ${dl.bytes.length}B` : 'なし'} | ${l.meta}`);
+  }
+  // 選択を解除すると、テキストを送る状態に戻る
+  {
+    await page.click('#fileClear');
+    const ui = await page.evaluate(() => ({ disabled: els.txText.disabled, chip: !els.fileChip.hidden, file: !!S.txFile }));
+    const text = 'ファイルの後のテキストです。';
+    await page.fill('#txText', text);
+    await sendAndWait(() => page.click('#sendBtn'));
+    const l = await lastLog();
+    result(!ui.disabled && !ui.chip && !ui.file && l.cls.includes('rx') && l.msg === text, '選択を解除してテキストを送る', `${JSON.stringify(ui)} → ${JSON.stringify(l.msg)}`);
+  }
+  // ログをクリアすると、受信したファイルの Blob の URL を解放する(クリアの前は読め、後は読めない)
+  //   file:// で開いたページ(オリジンが null)では、fetch で blob: の URL をそもそも読めないので確かめられない(SKIP)
+  {
+    const hrefs = await page.evaluate(() => [...document.querySelectorAll('#log a.dl')].map(a => a.href));
+    const readable = () => page.evaluate(hrefs => Promise.all(hrefs.map(h => fetch(h).then(() => true, () => false))), hrefs);
+    const e0 = errors.length;
+    const before = await readable();
+    await page.click('#clearLog');
+    const after = await readable();
+    await page.waitForTimeout(200);
+    // 読めない URL を読んだときの想定どおりのエラーは除く
+    errors.splice(e0, errors.length - e0, ...errors.slice(e0).filter(e => !/ERR_FILE_NOT_FOUND|URL scheme "blob" is not supported/.test(e)));
+    const info = `${hrefs.length} 個: クリア前に読めたもの ${before.filter(Boolean).length} 個 → クリア後 ${after.filter(Boolean).length} 個`;
+    if (hrefs.length && before.every(x => !x)) console.log('SKIP ログのクリアで Blob の URL を解放(このページからは blob: の URL を fetch で読めない)', info);
+    else result(hrefs.length === CASES.length && before.every(Boolean) && after.every(x => !x), 'ログのクリアで Blob の URL を解放', info);
+  }
+  console.log(`file: ${ok}/${n}`);
 }

@@ -479,6 +479,59 @@ if (which === 'all' || which === 'duplex') {
   console.log(`duplex: ${pass} 合格 / ${fail} 不合格`);
   if (fail) process.exitCode = 1;
 }
+if (which === 'all' || which === 'file') {
+  console.log('== メッセージの中身(テキスト / ファイル)の機能確認');
+  let pass = 0, fail = 0;
+  const check = (name, cond, info = '') => { if (cond) pass++; else fail++; console.log(`${cond ? 'PASS' : 'FAIL'} ${name}${info ? ' ' + info : ''}`); };
+  const same = (a, b) => Buffer.from(a).equals(Buffer.from(b));
+  const isFile = (c, name, data) => c.kind === 'file' && c.name === name && same(c.data, data);
+  const nbytes = s => enc(s).length;
+
+  {
+    const cases = [['a.txt', randBytes(100)], ['日本語のファイル名 (1).pdf', randBytes(1000)], ['空.bin', new Uint8Array(0)],
+      ['先頭が0xFF.dat', Uint8Array.of(0xff, 0xff, 0x00)], ['', randBytes(5)], ['🎵.mp3', randBytes(3)]];
+    const ok = cases.every(([n, d]) => { const m = Modem.encodeFile(n, d); return m[0] === 0xff && m.length === 2 + nbytes(n) + d.length && isFile(Modem.decodeContent(m), n, d); });
+    check('ファイルの符号化と復号(0 バイト・先頭が 0xFF のデータ・空の名前・絵文字の名前を含む)', ok);
+  }
+  {
+    const name = 'あ'.repeat(100) + '.jpeg', m = Modem.encodeFile(name, Uint8Array.of(1, 2)), c = Modem.decodeContent(m);
+    const emoji = '🎵'.repeat(70), ce = Modem.decodeContent(Modem.encodeFile(emoji, new Uint8Array(0)));
+    check(`長い名前(${nbytes(name)} バイト)は ${Modem.FILE_NAME_MAX} バイト以内に縮め、拡張子を残し、文字の途中で切らない`,
+      m[1] <= Modem.FILE_NAME_MAX && c.name === 'あ'.repeat(83) + '.jpeg' && ce.name === '🎵'.repeat(63) && same(c.data, [1, 2]),
+      `${c.name.length} 文字・${nbytes(c.name)} バイト / 絵文字 ${nbytes(ce.name)} バイト`);
+  }
+  {
+    const t = Modem.decodeContent(enc('こんにちは')), bad = Modem.decodeContent(Uint8Array.of(0xe3, 0x81));
+    const f1 = Modem.decodeContent(Uint8Array.of(0xff)), f2 = Modem.decodeContent(Uint8Array.of(0xff, 5, 0x41, 0x42));
+    const f3 = Modem.decodeContent(Uint8Array.of(0xff, 2, 0x41, 0x42));
+    check('テキストはそのまま UTF-8 として読み、不正な UTF-8・名前の長さが合わないファイルは誤りにする',
+      t.kind === 'text' && t.text === 'こんにちは' && bad.kind === 'error' && /UTF-8/.test(bad.reason)
+      && f1.kind === 'error' && f2.kind === 'error' && isFile(f3, 'AB', new Uint8Array(0)));
+  }
+  {
+    const cases = [['photo.png', 'photo.png'], ['../../etc/passwd', '_.._etc_passwd'], ['a\\b:c*?"<>|.txt', 'a_b_c______.txt'],
+      ['報告書\u202efdp.exe', '報告書_fdp.exe'], ['x\u0000\u001f\u007f.bin', 'x___.bin'], ['  .hidden. ', 'hidden'],
+      ['', 'received-file'], ['...', 'received-file'], ['日本語 ファイル.txt', '日本語 ファイル.txt']];
+    const bad = cases.filter(([a, b]) => Modem.safeFileName(a) !== b);
+    check('受け取った名前の無害化(パスの区切り・制御文字・向きを変える文字・両端のドット)', !bad.length,
+      bad.map(([a]) => `${JSON.stringify(a)} → ${JSON.stringify(Modem.safeFileName(a))}`).join(' '));
+  }
+  // 通信路を通す: 片方向(パケット形式 v1)と双方向(v2)で、受信側が組み立てたメッセージからファイルを取り出す
+  {
+    const data = randBytes(1200), msg = Modem.encodeFile('測定データ.csv', data);
+    const r = runOnce({ bytes: msg, mode: 1, prof: 0, snr: 15 }), c = r.msg && Modem.decodeContent(r.msg.bytes);
+    check('片方向: 1200 バイトのファイル(6パケット)を受信して取り出す', r.ok && isFile(c, '測定データ.csv', data), `${r.pkts}/${r.nFrames} パケット`);
+  }
+  {
+    const data = randBytes(1500), msg = Modem.encodeFile('写真.jpg', data);
+    const r = duplexRun({ msgs: [{ from: 'A', at: 0.5, bytes: msg }], ab: { snr: 15, drop: i => i.kind === 'data' && i.seq === 2 && i.n === 1 }, ba: { snr: 15 }, maxT: 60 });
+    const x = r.res[0], m = r.ev.B.find(e => e.type === 'message'), c = m && Modem.decodeContent(m.bytes);
+    check('双方向: 1500 バイトのファイル(7パケット)を、欠けたパケットを再送して届ける', x.delivered && x.received && isFile(c, '写真.jpg', data) && x.retrans >= 1,
+      `${x.elapsed !== null ? x.elapsed.toFixed(1) + '秒' : '-'}・再送 ${x.retrans}`);
+  }
+  console.log(`file: ${pass} 合格 / ${fail} 不合格`);
+  if (fail) process.exitCode = 1;
+}
 if (which === 'all' || which === 'arq') {
   // 片方向(送りっぱなし)と双方向(再送あり)で、長いメッセージが届く割合と時間を比べる
   const MN = ['堅牢', '標準', '高速'];

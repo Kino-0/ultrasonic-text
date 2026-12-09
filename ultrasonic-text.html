@@ -42,6 +42,20 @@
     background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; font: inherit;
   }
   textarea:focus { outline: 2px solid #3fb6ff55; border-color: var(--accent); }
+  textarea:disabled { opacity: .4; }
+  [hidden] { display: none !important; }
+
+  /* ファイルの選択(送信)と、ログのファイル表示 */
+  .row.file-row { margin-top: 8px; flex-wrap: nowrap; }
+  .file-row > button { padding: 4px 12px; font-size: 13px; white-space: nowrap; }
+  .file-chip { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 3px 4px 3px 8px;
+    background: #12324a; border: 1px solid var(--accent); border-radius: 8px; font-size: 13px; }
+  .file-chip .fname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  .file-chip button { padding: 0 8px; font-size: 13px; line-height: 20px; }
+  .ftag { font-size: 11px; font-weight: 700; color: var(--accent); }
+  .fsize { font-size: 12px; font-weight: normal; color: var(--muted); white-space: nowrap; }
+  .log-item .file { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; }
+  .log-item .file a { color: var(--accent); font-size: 13px; font-weight: 600; }
 
   button {
     font: inherit; font-weight: 600; cursor: pointer; border-radius: 8px; padding: 8px 16px;
@@ -144,7 +158,7 @@
 
 <header>
   <h1>超音波テキスト通信 <span style="font-size:14px;color:var(--accent)">高速版 OFDM</span></h1>
-  <p class="sub">18.05〜19.92kHz帯 OFDM(160 / 80サブキャリア)・DBPSK/DQPSK・畳み込み符号 / 750〜2250 bps / UTF-8(日本語対応)/ 長さ無制限(パケット分割・CRC-32)/ 半二重の双方向(欠けたパケットの再送・SNR による自動モード選択)</p>
+  <p class="sub">18.05〜19.92kHz帯 OFDM(160 / 80サブキャリア)・DBPSK/DQPSK・畳み込み符号 / 750〜2250 bps / UTF-8(日本語対応)・ファイルの送受信 / 長さ無制限(パケット分割・CRC-32)/ 半二重の双方向(欠けたパケットの再送・SNR による自動モード選択)</p>
 </header>
 
 <!-- HTTPS / localhost 前提の注意(JSで安全なコンテキストかどうかを判定して色を変える) -->
@@ -157,9 +171,18 @@
 <main>
   <!-- ===== 左カラム: 送信 / 受信 / 設定 ===== -->
   <div class="col">
-    <section class="card">
+    <section class="card" id="txCard">
       <h2>送信 <span class="hint">Ctrl+Enter でも送信</span></h2>
       <textarea id="txText" placeholder="送信するテキストを入力(長さの上限なし。パケットに分けて送ります)">こんにちは、超音波通信のテストです。OFDM高速版で送信しています。Hello, ultrasonic world!</textarea>
+      <div class="row file-row">
+        <button id="fileBtn" class="secondary">ファイルを選択</button>
+        <input id="fileInput" type="file" hidden>
+        <span id="fileHint" class="small">テキストの代わりにファイルを送ります</span>
+        <span id="fileChip" class="file-chip" hidden>
+          <span class="ftag">ファイル</span><span id="fileName" class="fname"></span><span id="fileSize" class="fsize"></span>
+          <button id="fileClear" class="secondary" title="選択を解除して、テキストを送る">×</button>
+        </span>
+      </div>
       <div class="row" style="justify-content: space-between; margin-top: 8px;">
         <span id="txInfo" class="small mono"></span>
         <button id="sendBtn">送信</button>
@@ -253,6 +276,8 @@
         <li><b>双方向(既定):</b>2台ともこのページを開き、受信側で「受信開始」→ マイクの使用を許可。送信側はテキストを入力して「送信」(マイクも自動で開きます)。
           受信側は届いたパケットを確認して欠けた番号を知らせ、送信側はそれだけを送り直します。全部届くと送信側に「送達確認」が出ます。
           どちらの端末からも送れます(相手と交互に音を出す半二重です)。</li>
+        <li><b>ファイル:</b>「ファイルを選択」で選ぶと、テキストの代わりにそのファイルを送ります(名前・大きさ・パケット数・目安の時間を表示。× で選択を解除するとテキストに戻ります)。
+          受信したファイルは開かず、ログにファイル名・大きさ・「ダウンロード」リンクを出します。保存するときはリンクを押します。</li>
         <li><b>変調モード「自動」:</b>相手が知らせてきた受信 SNR と欠けたパケットの数で、堅牢・標準・高速を送信中に切り替えます。</li>
         <li><b>片方向:</b>送りっぱなし(受信確認なし)。1台での試験や、以前の版の受信側に送るとき、複数台に同時に送るときに使います。</li>
         <li><b>シンボル長:</b>端末を机などに置いて使うなら「長シンボル」(残響に強い・既定)。手に持って動かす/少しでも速く届けたいなら「短シンボル」(ドップラーに強い)。</li>
@@ -265,6 +290,7 @@
         <li><b>2台テスト(双方向):</b>両方でページを開き「受信開始」。30cm〜1mでスピーカーをマイクに向け、「自動」で送る。送信側のログに「送達確認」が出れば成功。</li>
         <li><b>再送の確認:</b>1000バイトを超える文を送り、途中でマイクを指でふさぐ。受信側に「再送を要求しました」、送信側に「再送要求を受信」が出て、最後に送達確認になります。</li>
         <li><b>片方向の長文:</b>欠けたパケットがあると「パケット欠落」として受信エラーになります(片方向には再送がありません)。</li>
+        <li><b>ファイル:</b>「片方向」+「デジタルループバック」で小さなファイルを送り、ログの「ダウンロード」で保存したものが元と同じか確かめます。</li>
       </ol>
       <h3>方式</h3>
       <table>
@@ -286,6 +312,8 @@
       <p class="small">双方向(形式 v2、半二重): データは 228 バイトずつ、1回の番で最大8パケット。受信側は番が終わるたびに受信確認(受信済みのビットマップと受信 SNR)を返し、
         送信側は欠けたパケットだけを送り直します。各フレームに「この番の残り時間」を入れるので、受信側は途中のフレームを落としても相手の番の終わりが分かり、割り込みません。
         応答がなければ確認要求を送り直し(5回まで)、自動モードでは相手が測った実効SNR(サブキャリアごとの SNR を伝送容量で平均した値)が 7dB 以上で標準、11dB 以上で高速を選び、読めなかったパケットが多ければ1段下げます。</p>
+      <p class="small">メッセージの中身: テキストは UTF-8 のまま。ファイルは 0xFF + 名前の長さ(1バイト)+ 名前(UTF-8、255 バイトまで)+ データ。
+        0xFF は UTF-8 に現れないバイトなので、先頭の1バイトで見分けます。片方向・双方向のどちらでも送れます。</p>
     </section>
   </div>
 </main>
@@ -1472,12 +1500,58 @@ const Modem = (() => {
     return data + turns * (2 * LK.TURN + frameSamples(14, 0, profIdx));
   }
 
+  /* ---------------- メッセージの中身(テキスト / ファイル) ----------------
+     パケット(ver 1)と双方向(ver 2)で運ぶメッセージ(CRC-32 で守られるバイト列)の中身は次のどちらか。
+       テキスト … UTF-8 のバイト列そのもの
+       ファイル … 0xFF + 名前の長さ(1) + 名前(UTF-8、0〜255 バイト)+ データ(0 バイト以上)
+     0xFF は UTF-8 には現れないバイトなので、先頭の1バイトで見分けられる(テキストの形は以前のまま)。
+     データの大きさはメッセージの長さから分かるので送らない。種類(MIME)も送らない(受信側は名前を付けて保存させるだけ)。 */
+  const FILE_MARK = 0xff, FILE_NAME_MAX = 255;
+  const utf8 = new TextEncoder();
+  /** ファイル名の UTF-8。FILE_NAME_MAX バイトを超えるときは、拡張子を残して文字の途中で切らないように縮める */
+  function fileNameBytes(name) {
+    const b = utf8.encode(name);
+    if (b.length <= FILE_NAME_MAX) return b;
+    const dot = name.lastIndexOf('.'), ext = dot > 0 && name.length - dot <= 16 ? name.slice(dot) : '';
+    let room = FILE_NAME_MAX - utf8.encode(ext).length, stem = '';
+    for (const ch of ext ? name.slice(0, dot) : name) {   // for…of はコードポイント単位(サロゲートペアを分けない)
+      const n = utf8.encode(ch).length;
+      if (n > room) break;
+      room -= n; stem += ch;
+    }
+    return utf8.encode(stem + ext);
+  }
+  /** ファイル(名前とデータ)→ 送るメッセージ */
+  function encodeFile(name, data) {
+    const nb = fileNameBytes(name), out = new Uint8Array(2 + nb.length + data.length);
+    out[0] = FILE_MARK; out[1] = nb.length; out.set(nb, 2); out.set(data, 2 + nb.length);
+    return out;
+  }
+  /** 受け取ったメッセージ → { kind: 'text', text } / { kind: 'file', name, data } / { kind: 'error', reason } */
+  function decodeContent(b) {
+    if (b[0] !== FILE_MARK) {
+      try { return { kind: 'text', text: new TextDecoder('utf-8', { fatal: true }).decode(b) }; }
+      catch (e) { return { kind: 'error', reason: 'UTF-8として不正' }; }
+    }
+    const n = b.length >= 2 ? b[1] : -1;
+    if (n < 0 || 2 + n > b.length) return { kind: 'error', reason: 'ファイルの形式が不正' };
+    return { kind: 'file', name: new TextDecoder().decode(b.subarray(2, 2 + n)), data: b.subarray(2 + n) };
+  }
+  /** 受け取ったファイル名を、表示と保存に使える形にする。制御文字、文字の向きを変える制御文字(拡張子の偽装に使われる)、
+      パスの区切りと Windows で使えない記号を _ に変え、両端の空白とドットを除く */
+  function safeFileName(name) {
+    const s = name.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069/\\:*?"<>|]/g, '_')
+      .replace(/^[\s.]+|[\s.]+$/g, '');
+    return s || 'received-file';
+  }
+
   return {
     FS, L, GAP, F0, F1, MAX_LEN, MODES, PROFILES,
     VERSION, LINK_VER, MAX_VER, PKT_HDR, PKT_DATA, PKT_GAP, MAX_PKTS, MAX_MSG,
     L2_HDR, L2_DATA, L2_MAX_MSG, T_DATA, T_STATUS, T_POLL, LK, MODE_SNR, MODE_HYST, SPAN,
     buildFrame, frameSamples, packetize, parsePacket, messagePackets, messageSamples,
     l2Chunks, l2Encode, l2Parse, snrMode, linkSamples,
+    FILE_MARK, FILE_NAME_MAX, encodeFile, decodeContent, safeFileName,
     Receiver, Link, crc8, crc16, crc32, effSnr,
     scFreq: (prof, j) => (PROFILES[prof].K0 + j) * PROFILES[prof].DF,
   };
@@ -1522,7 +1596,9 @@ const DB_MIN = -140, DB_MAX = -10;       // スペクトル縦軸
 /* ---------- DOM ---------- */
 const $ = id => document.getElementById(id);
 const els = {
-  txText: $('txText'), txInfo: $('txInfo'), sendBtn: $('sendBtn'), txBar: $('txBar'), txState: $('txState'), linkInfo: $('linkInfo'),
+  txCard: $('txCard'), txText: $('txText'), txInfo: $('txInfo'), sendBtn: $('sendBtn'), txBar: $('txBar'), txState: $('txState'), linkInfo: $('linkInfo'),
+  fileBtn: $('fileBtn'), fileInput: $('fileInput'), fileHint: $('fileHint'), fileChip: $('fileChip'),
+  fileName: $('fileName'), fileSize: $('fileSize'), fileClear: $('fileClear'),
   rxBtn: $('rxBtn'), rxStatus: $('rxStatus'), rxBar: $('rxBar'), micInfo: $('micInfo'),
   links: $('links'), profs: $('profs'), modes: $('modes'), vol: $('vol'), volVal: $('volVal'), thr: $('thr'), thrVal: $('thrVal'),
   selfRx: $('selfRx'), digiLoop: $('digiLoop'), selfRxRow: $('selfRxRow'), digiLoopRow: $('digiLoopRow'), phyInfo: $('phyInfo'),
@@ -1541,7 +1617,8 @@ const oneWayMode = () => (cfg.mode === 'auto' ? 1 : cfg.mode);
 const S = {
   ctx: null, ready: null, txOut: null, rxIn: null, analyser: null, sink: null, cap: null, capKind: '',
   mic: null, micSrc: null, listening: false, loopConnected: false,
-  sending: null, txGuard: { from: -1, to: -1 }, dtx: null, linkPlayer: null,
+  sending: null, txGuard: { from: -1, to: -1 }, dtx: null, linkPlayer: null, preparing: false,
+  txFile: null,                                   // 送るファイル(File)。選んでいる間はテキストの代わりに送る。中身は送信時に読む
   spec: null, noiseFloor: 0, level: 0, rhoDisp: 0, quality: null, rxInfo: '', rxMsg: null,
 };
 
@@ -1669,13 +1746,33 @@ function stopPlayer(p) {
  *    片方向: メッセージをパケットに分け(Modem.packetize、形式 v1)、全部を続けて鳴らす
  *    双方向: Modem.Link に渡す。Link が相手と番を交代しながら、データ・受信確認・確認要求を
  *            linkTransmit() で鳴らし、欠けたパケットの再送とモードの切り替えを行う(形式 v2)
+ *  送るのはテキスト(UTF-8)か、選んだファイル(Modem.encodeFile)。どちらも同じメッセージとして運ぶ
  * ========================================================================== */
-async function sendText() {
+/** 送るもの: msg = メッセージのバイト列、view() = ログに出す内容(文字列か要素) */
+async function txContent() {
+  const f = S.txFile;
+  if (!f) { const text = els.txText.value; return { msg: new TextEncoder().encode(text), view: () => text }; }
+  const data = new Uint8Array(await f.arrayBuffer());
+  return { msg: Modem.encodeFile(f.name, data), view: () => fileView(f.name, data.length) };
+}
+/** 送るメッセージのバイト数(送信の前の表示用。ファイルは中身を読まずに、名前と大きさから求める) */
+const txBytes = () => (S.txFile ? Modem.encodeFile(S.txFile.name, new Uint8Array(0)).length + S.txFile.size
+  : new TextEncoder().encode(els.txText.value).length);
+async function sendMessage() {
   if (S.sending || S.dtx) { abortSend(); return; }
-  const text = els.txText.value;
-  const msg = new TextEncoder().encode(text);
+  if (S.preparing) return;                         // ファイルの読み込み・オーディオの準備中に押し直されたとき
+  S.preparing = true;
+  try { await startSend(); } finally { S.preparing = false; }
+}
+async function startSend() {
+  let c;
+  try { c = await txContent(); } catch (e) {        // 選んだ後にファイルが消された・変更された など
+    log('txerr', 'ファイルを読めませんでした', `${S.txFile ? S.txFile.name : ''}・${e.name || ''} ${e.message || e}`);
+    return;
+  }
+  const msg = c.msg;
   if (msg.length < 1 || msg.length > (cfg.duplex ? Modem.L2_MAX_MSG : Modem.MAX_MSG)) return;
-  if (cfg.duplex) { sendDuplex(text, msg); return; }
+  if (cfg.duplex) { await sendDuplex(c); return; }
   const ctx = await ensureAudio();
   const mi = oneWayMode(), mode = Modem.MODES[mi], prof = Modem.PROFILES[cfg.prof];
   const id = crypto.getRandomValues(new Uint16Array(1))[0];      // メッセージID(送信ごとに乱数)
@@ -1692,15 +1789,15 @@ async function sendText() {
   });
   updateSendUi();
   const dur = total / sr;
-  log('tx', text, `片方向・${prof.name}・${mode.name}(${mode.mod} r=${mode.rate})/ ${msg.length} バイト / ` +
+  log('tx', c.view(), `片方向・${prof.name}・${mode.name}(${mode.mod} r=${mode.rate})/ ${msg.length} バイト / ` +
     `${pkts.length} パケット(ID ${hex4(id)})/ ${dur.toFixed(2)} 秒 / 実効 ${Math.round(msg.length * 8 / dur)} bps`);
 }
 /** 双方向: 応答を聞くためにマイクを開いてから、Link の順番待ちに入れる */
-async function sendDuplex(text, msg) {
+async function sendDuplex({ msg, view }) {
   if (!S.listening) await startListening();
   if (!S.listening) { log('txerr', '送信できません', '双方向では相手の応答を聞くためにマイクが必要です'); return; }
   const id = link.send(msg, { mode: cfg.mode, prof: cfg.prof });
-  S.dtx = { id, text, len: msg.length, total: Math.ceil((msg.length + 4) / Modem.L2_DATA), acked: 0, state: '送信待ち(通信路が空くのを待っています)', mode: null, t0: performance.now() };
+  S.dtx = { id, view, len: msg.length, total: Math.ceil((msg.length + 4) / Modem.L2_DATA), acked: 0, state: '送信待ち(通信路が空くのを待っています)', mode: null, t0: performance.now() };
   updateSendUi();
 }
 const ABORTED = '送信を中止した';
@@ -1849,12 +1946,15 @@ function onMessageEvent(ev) {
         flashRx('受信エラー', 'error');
         break;
       }
-      try {
-        const text = new TextDecoder('utf-8', { fatal: true }).decode(ev.bytes);
-        log('rx', text, `${ev.ver === 0 ? 'CRC-16 OK(旧形式 v0)' : 'CRC-32 OK'}・${meta}`);
+      const c = Modem.decodeContent(ev.bytes), check = `${ev.ver === 0 ? 'CRC-16 OK(旧形式 v0)' : 'CRC-32 OK'}・${meta}`;
+      if (c.kind === 'text') {
+        log('rx', c.text, check);
         flashRx('受信完了', 'data');
-      } catch (e) {
-        log('err', '受信エラー', `UTF-8として不正・${meta}`);
+      } else if (c.kind === 'file') {
+        receiveFile(c, check);
+        flashRx('ファイルを受信', 'data');
+      } else {
+        log('err', '受信エラー', `${c.reason}・${meta}`);
         flashRx('受信エラー', 'error');
       }
       break;
@@ -1895,7 +1995,7 @@ function onLinkEvent(ev) {
       if (!mine) break;
       d.mode = ev.mode;
       d.state = '送信開始';
-      log('tx', d.text, `双方向・${Modem.PROFILES[ev.prof].name}・${ev.auto ? `自動(${MN(ev.mode)}から)` : MN(ev.mode)}/ ` +
+      log('tx', d.view(), `双方向・${Modem.PROFILES[ev.prof].name}・${ev.auto ? `自動(${MN(ev.mode)}から)` : MN(ev.mode)}/ ` +
         `${ev.len} バイト / ${ev.total} パケット(ID ${hex4(ev.id)})`);
       break;
     case 'turn': {                                  // 自分の番で送ったもの
@@ -1971,8 +2071,56 @@ function setRxStatus(text, cls) {
 }
 
 /* ==========================================================================
+ *  ファイルの選択(送信)と受信したファイルの表示
+ *    受信したファイルは開かない。ログにファイル名・大きさ・ダウンロードリンク(Blob の URL)を出すだけにする。
+ *    Blob の URL はログの行が消えるとき(200 行を超えた・クリア)に解放する
+ * ========================================================================== */
+function setTxFile(file) {
+  S.txFile = file || null;
+  if (!S.txFile) els.fileInput.value = '';        // 同じファイルを選び直しても change が来るように
+  els.fileChip.hidden = !S.txFile;
+  els.fileHint.hidden = !!S.txFile;
+  els.txText.disabled = !!S.txFile;                // ファイルを選んでいる間はテキストを送らない
+  if (S.txFile) {
+    els.fileName.textContent = S.txFile.name;
+    els.fileSize.textContent = fmtSize(S.txFile.size, true);
+    els.fileChip.title = `${S.txFile.name}\n${fmtSize(S.txFile.size)}`;
+  }
+  updateSendUi();
+}
+function receiveFile(c, meta) {
+  const name = Modem.safeFileName(c.name);
+  // 種類は送られてこないので application/octet-stream にする(リンクを別のタブで開いても表示・実行されず、保存になる)
+  const url = URL.createObjectURL(new Blob([c.data], { type: 'application/octet-stream' }));
+  log('rx', fileView(name, c.data.length, url), meta);
+}
+/** ログに出すファイルの表示。url があればダウンロードリンクを付ける */
+function fileView(name, size, url) {
+  const box = document.createElement('div');
+  box.className = 'file';
+  const tag = document.createElement('span'); tag.className = 'ftag'; tag.textContent = 'ファイル';
+  const nm = document.createElement('span'); nm.className = 'fname'; nm.textContent = name;
+  const sz = document.createElement('span'); sz.className = 'fsize'; sz.textContent = fmtSize(size);
+  box.append(tag, nm, sz);
+  if (url) {
+    const a = document.createElement('a');
+    a.className = 'dl'; a.href = url; a.download = name; a.textContent = 'ダウンロード';
+    box.append(a);
+  }
+  return box;
+}
+/** バイト数の表示(1KB 以上は「12.1 KB(12,345 バイト)」、short なら「12.1 KB」だけ) */
+function fmtSize(n, short) {
+  const b = `${n.toLocaleString('ja-JP')} バイト`;
+  if (n < 1024) return b;
+  const u = n < 1048576 ? (n / 1024).toFixed(1) + ' KB' : (n / 1048576).toFixed(2) + ' MB';
+  return short ? u : `${u}(${b})`;
+}
+
+/* ==========================================================================
  *  ログ
  * ========================================================================== */
+/** msg は文字列(textContent で入れる)か要素(ファイルの表示) */
 function log(kind, msg, meta) {
   const tags = { tx: '送信', rx: '受信', err: '受信エラー', info: '情報', ack: '送達確認', txerr: '送信エラー' };
   const li = document.createElement('li');
@@ -1985,7 +2133,8 @@ function log(kind, msg, meta) {
   tag.textContent = tags[kind];
   const body = document.createElement('div');
   body.className = 'msg';
-  body.textContent = msg;                         // textContent で挿入(HTMLとして解釈しない)
+  if (typeof msg === 'string') body.textContent = msg;   // textContent で挿入(HTMLとして解釈しない)
+  else body.append(msg);
   li.append(time, tag, body);
   if (meta) {
     const md = document.createElement('div');
@@ -1994,7 +2143,12 @@ function log(kind, msg, meta) {
     li.append(md);
   }
   els.log.prepend(li);
-  while (els.log.children.length > 200) els.log.lastChild.remove();
+  while (els.log.children.length > 200) dropLogItem(els.log.lastChild);
+}
+/** ログの行を消す。受信したファイルの Blob の URL も解放する */
+function dropLogItem(li) {
+  for (const a of li.querySelectorAll('a[href^="blob:"]')) URL.revokeObjectURL(a.href);
+  li.remove();
 }
 
 /* ==========================================================================
@@ -2183,10 +2337,10 @@ function drawQuality() {
 
 /** 送信UI */
 function updateSendUi() {
-  const bytes = new TextEncoder().encode(els.txText.value).length;
+  const bytes = txBytes();
   const max = cfg.duplex ? Modem.L2_MAX_MSG : Modem.MAX_MSG;
   const ok = bytes >= 1 && bytes <= max;
-  let text = `${bytes} バイト`;
+  let text = `${bytes} バイト${S.txFile ? '(ファイル名を含む)' : ''}`;
   if (ok && cfg.duplex) {                           // 双方向: 受信確認のやりとりを含めた目安(欠落なし)
     const m = cfg.mode === 'auto' ? link.initialMode(cfg.prof) : cfg.mode, dur = Modem.linkSamples(bytes, m, cfg.prof) / Modem.FS;
     text += `・${Math.ceil((bytes + 4) / Modem.L2_DATA)} パケット・目安 ${fmtDur(dur)}(${Modem.MODES[m].name}${cfg.mode === 'auto' ? '・自動' : ''}・確認込み)`;
@@ -2290,11 +2444,15 @@ function syncSettings() {
   updatePhyInfo();
   updateSendUi();
 }
-els.sendBtn.addEventListener('click', sendText);
+els.sendBtn.addEventListener('click', sendMessage);
 els.txText.addEventListener('input', updateSendUi);
-els.txText.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendText(); } });
+// Ctrl+Enter は送信カードのどこからでも(ファイルを選んだ後はテキスト欄が無効なので、ボタンにフォーカスがある)
+els.txCard.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); sendMessage(); } });
+els.fileBtn.addEventListener('click', () => els.fileInput.click());
+els.fileInput.addEventListener('change', () => setTxFile(els.fileInput.files[0]));
+els.fileClear.addEventListener('click', () => setTxFile(null));
 els.rxBtn.addEventListener('click', () => (S.listening ? stopListening() : startListening()));
-els.clearLog.addEventListener('click', () => { els.log.innerHTML = ''; });
+els.clearLog.addEventListener('click', () => { [...els.log.children].forEach(dropLogItem); });
 [els.vol, els.thr, els.selfRx, els.digiLoop, els.links, els.profs, els.modes].forEach(el => el.addEventListener('input', syncSettings));
 window.addEventListener('resize', drawQuality);
 
@@ -2325,7 +2483,7 @@ function updatePhyInfo() {
 
 syncSettings();
 drawQuality();
-log('info', '準備完了。「受信開始」でマイク待ち受け、テキストを入力して「送信」で再生します。');
+log('info', '準備完了。「受信開始」でマイク待ち受け、テキストを入力するかファイルを選んで「送信」で再生します。');
 requestAnimationFrame(renderLoop);
 </script>
 </body>
