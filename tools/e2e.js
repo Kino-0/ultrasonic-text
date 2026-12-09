@@ -6,6 +6,7 @@
 //   node tools/e2e.js guard                    自己受信OFFで自分の送信を無視するか
 //   node tools/e2e.js abort                    送信中止(残りのパケットが再生されないこと)
 //   node tools/e2e.js file                     ファイルの送受信(デジタルループバック): 選択・送信・ダウンロードリンク・保存した中身
+//   node tools/e2e.js compress                 圧縮(デジタルループバック): 縮む文・縮まない文・ファイルの圧縮と展開、圧縮爆弾・壊れた圧縮データの拒否
 //   node tools/e2e.js duplex [atten] [noise]    双方向: ページ内に仮想の相手局を作り、再送・送達確認・相手からの受信・中止・ファイルを確かめる
 //                                              atten / noise を付けると擬似音響経路(両方向)を通す
 //   上の duplex 以外は、通信方式を「片方向」にして試す
@@ -21,9 +22,17 @@ const scenario = process.argv[2] || 'digital';
 const channel = scenario === 'long' ? 'digital' : scenario === 'long-acoustic' ? 'acoustic' : scenario;
 const num = i => (process.argv[i] && !process.argv[i].endsWith('.png') ? +process.argv[i] : null);
 
+/** 圧縮で縮みにくい文(乱数で選んだ漢字。行番号入り)。送る前に圧縮するので、同じ言い回しを繰り返した文は1パケットに縮んでしまう。
+    複数パケット・再送・中止を試す長文はこれで作る(圧縮しても元の約7割) */
+function noisyText(lines, perLine, seed) {
+  let x = seed;
+  const rnd = () => (x = (Math.imul(x, 1103515245) + 12345) >>> 0) / 4294967296;
+  return Array.from({ length: lines }, (_, i) => `${i + 1}行目: ` +
+    Array.from({ length: perLine }, () => String.fromCodePoint(0x4e00 + Math.floor(rnd() * 0x5000))).join('')).join('\n');
+}
 const TEXTS = scenario.startsWith('long')
-  // 行番号入りにして、パケットの順番の取り違えも本文の不一致で分かるようにする
-  ? [Array.from({ length: 30 }, (_, i) => `${i + 1}行目: 超音波パケット通信の試験です。ABC`).join('\n')]
+  // 行番号入りにして、パケットの順番の取り違えも本文の不一致で分かるようにする。2480 バイト → 圧縮して 1737 バイト = 8パケット
+  ? [noisyText(30, 24, 1)]
   : [
     'こんにちは、超音波通信のテストです。Hello!',
     'A',
@@ -59,6 +68,10 @@ const TEXTS = scenario.startsWith('long')
   }
   if (scenario === 'file') {
     await fileTest(page, pick, lastLog, errors);
+    return finish(browser, page, errors);
+  }
+  if (scenario === 'compress') {
+    await compressTest(page, pick, lastLog);
     return finish(browser, page, errors);
   }
   await pick('link', 0);                          // 以下は片方向で試す
@@ -101,17 +114,17 @@ const TEXTS = scenario.startsWith('long')
     await page.uncheck('#selfRx');
     const n0 = await logCount();
     await page.fill('#txText', 'guard test');
-    await page.click('#sendBtn');
+    await clickSend(page);
     await page.waitForFunction(() => !S.sending, null, { timeout: 60000, polling: 100 });
     await page.waitForTimeout(800);
     const n1 = await logCount();
     const l = await lastLog();
     console.log(n1 === n0 + 1 && l.cls.includes('tx') ? 'PASS guard (自己受信を無視)' : `FAIL guard ${JSON.stringify(l)}`);
   } else if (scenario === 'abort') {
-    // 堅牢・長シンボルで 900 バイト = 4 パケット(約12秒)。1パケット目の途中で中止する
+    // 堅牢・長シンボルで 984 バイト(圧縮して 711 バイト)= 4 パケット(約10秒)。1パケット目の途中で中止する
     await pick('prof', 0); await pick('mode', 0);
-    await page.fill('#txText', 'あ'.repeat(300));
-    await page.click('#sendBtn');
+    await page.fill('#txText', noisyText(14, 20, 5));
+    await clickSend(page);
     await page.waitForTimeout(1500);
     await page.click('#sendBtn');                // 送信中止
     await page.waitForTimeout(11000);            // 残りの3パケットが鳴っていれば同期が増え、最後に「パケット欠落」が出る
@@ -127,8 +140,9 @@ const TEXTS = scenario.startsWith('long')
         for (const t of TEXTS) {
           n++;
           await page.fill('#txText', t);
+          await page.waitForFunction(() => !/計算中/.test(els.txInfo.textContent), null, { timeout: 10000, polling: 20 });
           const info = await page.textContent('#txInfo');
-          await page.click('#sendBtn');
+          await clickSend(page);
           const t0 = Date.now();
           await page.waitForFunction(() => !S.sending, null, { timeout: 120000, polling: 50 });
           const tEnd = Date.now();
@@ -148,6 +162,14 @@ const TEXTS = scenario.startsWith('long')
   }
   await finish(browser, page, errors);
 })();
+
+/** 送信ボタンを押し、送信が始まるまで待つ。送る前に圧縮するので、押してから送り始めるまでに少し間がある
+    (押した直後に「送信中でない」ことを待つと、送り始める前に通ってしまう) */
+async function clickSend(page) {
+  const n0 = await page.evaluate(() => document.querySelectorAll('#log li.tx').length);
+  await page.click('#sendBtn');
+  await page.waitForFunction(n0 => S.sending || S.dtx || document.querySelectorAll('#log li.tx').length > n0, n0, { timeout: 10000, polling: 20 });
+}
 
 async function finish(browser, page, errors) {
   const shot = process.argv[process.argv.length - 1];
@@ -203,7 +225,12 @@ async function duplexTest(page, pick, { atten, noise }) {
     });
     const lb = B.link = new Modem.Link({
       newId: () => crypto.getRandomValues(new Uint16Array(1))[0],
-      onEvent: ev => B.ev.push(ev.type === 'message' ? { type: 'message', ok: ev.ok, text: new TextDecoder().decode(ev.bytes), bytes: ev.bytes, id: ev.id } : { ...ev, bytes: undefined }),
+      // 受け取ったメッセージは、ページと同じく圧縮を展開してから記録する(packed: 圧縮されていたときのメッセージの長さ)
+      onEvent: ev => {
+        if (ev.type !== 'message') { B.ev.push({ ...ev, bytes: undefined }); return; }
+        Modem.unpackMessage(ev.bytes).then(u => B.ev.push({ type: 'message', ok: ev.ok && !u.error, id: ev.id, packed: u.packed, bytes: u.content,
+          text: u.content ? new TextDecoder().decode(u.content) : null }));
+      },
       transmit: (frames, at) => {
         const f0 = Math.max(Math.ceil(at), Math.ceil((ctx.currentTime + 0.05) * sr));
         let t = f0;
@@ -230,7 +257,7 @@ async function duplexTest(page, pick, { atten, noise }) {
     hostA.onEvent = ev => { window.__A.push({ type: ev.type, data: ev.data, poll: ev.poll, modes: ev.modes, missing: ev.missing, reason: ev.reason, retrans: ev.retrans, dur: ev.dur }); origA(ev); };
   }, { acoustic, atten, noise });
 
-  const LONG = Array.from({ length: 30 }, (_, i) => `${i + 1}行目: 超音波の双方向通信の試験です。ABC`).join('\n');
+  const LONG = noisyText(30, 24, 1);                 // 2480 バイト → 圧縮して 1737 バイト = 8パケット
   let ok = 0, n = 0;
   const result = (pass, name, info) => { n++; if (pass) ok++; console.log(pass ? 'PASS' : 'FAIL', name, info); };
   const logs = () => page.evaluate(() => [...document.querySelectorAll('#log li')].map(li => ({ cls: li.className.replace('log-item ', ''), msg: li.querySelector('.msg').textContent, meta: li.querySelector('.meta')?.textContent || '' })));
@@ -242,14 +269,14 @@ async function duplexTest(page, pick, { atten, noise }) {
     const n0 = (await logs()).length;
     await page.fill('#txText', LONG);
     const t0 = Date.now();
-    await page.click('#sendBtn');
+    await clickSend(page);
     await page.waitForFunction(() => !S.dtx, null, { timeout: 240000, polling: 200 });
     const sec = (Date.now() - t0) / 1000;
     await page.waitForTimeout(1500);
     const st = await page.evaluate(() => ({ msgs: __B.ev.filter(e => e.type === 'message'), A: __A }));
     const L = (await logs()).slice(0, (await logs()).length - n0);
     const ack = L.find(l => l.cls === 'ack'), fail = L.find(l => l.cls === 'txerr');
-    const got = st.msgs.length === 1 && st.msgs[0].ok && st.msgs[0].text === LONG;
+    const got = st.msgs.length === 1 && st.msgs[0].ok && st.msgs[0].text === LONG && st.msgs[0].packed > 0;   // 圧縮して送られた
     const re = st.A.filter(e => e.type === 'turn').map(e => e.poll ? 'P' : e.data.map(s => s + 1).join('.')).join(' | ');
     const nack = L.some(l => l.msg.startsWith('再送要求を受信'));
     result(!!ack && got && (acoustic || nack), `A→B 長文・${prof ? '短' : '長'}シンボル・自動`, `${sec.toFixed(1)}秒 / 送った番: ${re} / ` +
@@ -268,7 +295,7 @@ async function duplexTest(page, pick, { atten, noise }) {
   // 3) 送信中止: 鳴っている番を止め、それ以降は送らない
   {
     await page.evaluate(() => { __A.length = 0; __B.dropSync = 0; });
-    await page.fill('#txText', LONG + LONG);
+    await page.fill('#txText', noisyText(60, 24, 9));   // 圧縮して 3434 バイト = 16パケット
     await page.click('#sendBtn');
     await page.waitForFunction(() => S.linkPlayer, null, { timeout: 10000, polling: 50 });
     await page.waitForTimeout(1500);
@@ -392,4 +419,81 @@ async function fileTest(page, pick, lastLog, errors) {
     else result(hrefs.length === CASES.length && before.every(Boolean) && after.every(x => !x), 'ログのクリアで Blob の URL を解放', info);
   }
   console.log(`file: ${ok}/${n}`);
+}
+
+/* ==========================================================================
+ *  圧縮(片方向・デジタルループバック)
+ *    縮む文・縮まない文・縮むファイル・縮まないファイルを送り、送信欄の表示(圧縮後のバイト数とパケット数)、
+ *    ログの圧縮の表示、受信した中身を確かめる。圧縮爆弾と壊れた圧縮データは、音を通さずに受信の処理へ直接渡す
+ * ========================================================================== */
+async function compressTest(page, pick, lastLog) {
+  await pick('link', 0); await pick('prof', 0); await pick('mode', 2);
+  await page.check('#digiLoop');
+  await page.click('#rxBtn');
+  await page.waitForFunction(() => S.listening, null, { timeout: 5000 });
+  let ok = 0, n = 0;
+  const result = (pass, name, info) => { n++; if (pass) ok++; console.log(pass ? 'PASS' : 'FAIL', name, info); };
+  const topTx = () => page.evaluate(() => { const li = document.querySelector('#log li.tx'); return li ? li.querySelector('.meta').textContent : ''; });
+  /** 送る準備(圧縮)ができるまで待って送信欄の表示を返し、送って受信の結果が出るまで待つ */
+  const send = async () => {
+    await page.waitForFunction(() => !/計算中/.test(els.txInfo.textContent), null, { timeout: 10000, polling: 50 });
+    const info = await page.textContent('#txInfo');
+    const n0 = await page.evaluate(() => document.querySelectorAll('#log li.tx').length);
+    await page.click('#sendBtn');
+    await page.waitForFunction(n0 => document.querySelectorAll('#log li.tx').length > n0, n0, { timeout: 10000, polling: 50 });
+    await page.waitForFunction(() => !S.sending, null, { timeout: 120000, polling: 50 });
+    await page.waitForFunction(() => { const li = document.querySelector('#log li'); return li && !li.className.includes('tx'); }, null, { timeout: 3000, polling: 20 }).catch(() => {});
+    await page.waitForFunction(() => !S.rxMsg && receiver.state === 'search', null, { timeout: 8000, polling: 50 }).catch(() => {});
+    return { info, tx: await topTx(), rx: await lastLog() };
+  };
+  // 1) 同じ言い回しを繰り返す文: 1760 バイト(8パケット)→ 圧縮して1パケット
+  {
+    const t = Array.from({ length: 30 }, (_, i) => `${i + 1}行目: 超音波パケット通信の試験です。ABC`).join('\n');
+    await page.fill('#txText', t);
+    const r = await send();
+    const pass = /1760 バイト → 圧縮 \d+ バイト/.test(r.info) && /・1 パケット/.test(r.info) && /圧縮 1760 →/.test(r.tx)
+      && r.rx.cls.includes('rx') && r.rx.msg === t && /圧縮を展開 \d+ → 1760 バイト/.test(r.rx.meta);
+    result(pass, '縮む文(1760 バイト)を圧縮して1パケットで送り、受信側で展開', `[${r.info}] | ${r.rx.meta.slice(0, 80)}`);
+  }
+  // 2) 短文は縮まないので、圧縮せずに送る
+  {
+    const t = 'こんにちは';
+    await page.fill('#txText', t);
+    const r = await send();
+    const pass = /圧縮しても縮まない/.test(r.info) && !/圧縮/.test(r.tx) && r.rx.msg === t && !/圧縮を展開/.test(r.rx.meta);
+    result(pass, '短文は圧縮しない', `[${r.info}] | ${r.rx.meta.slice(0, 60)}`);
+  }
+  // 3) 縮むファイル(CSV)と 4) 縮まないファイル(乱数): 保存した中身が送ったものと一致する
+  const csv = Buffer.from(Array.from({ length: 150 }, (_, i) => `2026-12-09T10:${String(i % 60).padStart(2, '0')}:00,${(20 + Math.sin(i) * 3).toFixed(2)},${(55 + Math.cos(i) * 10).toFixed(1)}`).join('\n'));
+  for (const [name, data, zipped] of [['温湿度ログ.csv', csv, true], ['乱数.bin', crypto.randomBytes(1500), false]]) {
+    await page.setInputFiles('#fileInput', { name, mimeType: 'application/octet-stream', buffer: data });
+    const r = await send();
+    const dl = r.rx.cls.includes('rx') ? await download(page, '#log li:first-child a.dl') : null;
+    const pass = dl && dl.name === name && dl.bytes.equals(data) && (zipped
+      ? /→ 圧縮/.test(r.info) && /圧縮を展開/.test(r.rx.meta) : /圧縮しても縮まない/.test(r.info) && !/圧縮を展開/.test(r.rx.meta));
+    result(pass, `${zipped ? '縮む' : '縮まない'}ファイル ${name} ${data.length}B`, `[${r.info}] | 保存 ${dl ? `${dl.name} ${dl.bytes.length}B` : 'なし'}`);
+  }
+  await page.click('#fileClear');
+  // 5) 受信の処理に直接渡す(音を通さない): 展開すると上限を超える圧縮爆弾と、壊れた圧縮データは受信エラーにする
+  {
+    const res = await page.evaluate(async () => {
+      const ev = bytes => ({ type: 'message', ok: true, ver: 1, id: 0x1234, total: 1, bytes, len: bytes.length,
+        mode: 1, prof: 0, rho: 1, snr: 30, mer: 30, ppm: 0, dur: 1 });
+      const out = [];
+      const bomb = await Modem.packMessage(new Uint8Array(Modem.MAX_CONTENT + 1));   // ゼロだけ。約 15KB に縮む
+      for (const b of [bomb, Uint8Array.of(0xfe, 1, 2, 3, 4)]) {
+        const n0 = document.querySelectorAll('#log li').length;
+        onMessageEvent(ev(b));
+        const t0 = performance.now();
+        while (document.querySelectorAll('#log li').length === n0 && performance.now() - t0 < 5000) await new Promise(r => setTimeout(r, 20));
+        const li = document.querySelector('#log li');
+        out.push({ len: b.length, cls: li.className, meta: li.querySelector('.meta').textContent, ms: Math.round(performance.now() - t0) });
+      }
+      return out;
+    });
+    const [b, c] = res;
+    result(b.cls.includes('err') && /大きすぎる/.test(b.meta), `圧縮爆弾(${b.len} バイト → 展開すると上限超え)を打ち切って受信エラー`, `${b.ms}ms | ${b.meta.slice(0, 50)}`);
+    result(c.cls.includes('err') && /圧縮データが不正/.test(c.meta), '壊れた圧縮データを受信エラー', c.meta.slice(0, 50));
+  }
+  console.log(`compress: ${ok}/${n}`);
 }

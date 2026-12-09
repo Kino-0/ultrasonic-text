@@ -158,7 +158,7 @@
 
 <header>
   <h1>超音波テキスト通信 <span style="font-size:14px;color:var(--accent)">高速版 OFDM</span></h1>
-  <p class="sub">18.05〜19.92kHz帯 OFDM(160 / 80サブキャリア)・DBPSK/DQPSK・畳み込み符号 / 750〜2250 bps / UTF-8(日本語対応)・ファイルの送受信 / 長さ無制限(パケット分割・CRC-32)/ 半二重の双方向(欠けたパケットの再送・SNR による自動モード選択)</p>
+  <p class="sub">18.05〜19.92kHz帯 OFDM(160 / 80サブキャリア)・DBPSK/DQPSK・畳み込み符号 / 750〜2250 bps / UTF-8(日本語対応)・ファイルの送受信・自動圧縮 / 長さ無制限(パケット分割・CRC-32)/ 半二重の双方向(欠けたパケットの再送・SNR による自動モード選択)</p>
 </header>
 
 <!-- HTTPS / localhost 前提の注意(JSで安全なコンテキストかどうかを判定して色を変える) -->
@@ -276,6 +276,7 @@
         <li><b>双方向(既定):</b>2台ともこのページを開き、受信側で「受信開始」→ マイクの使用を許可。送信側はテキストを入力して「送信」(マイクも自動で開きます)。
           受信側は届いたパケットを確認して欠けた番号を知らせ、送信側はそれだけを送り直します。全部届くと送信側に「送達確認」が出ます。
           どちらの端末からも送れます(相手と交互に音を出す半二重です)。</li>
+        <li><b>圧縮:</b>テキストもファイルも、縮むときは自動で圧縮して送ります(送信欄に圧縮後のバイト数が出ます)。受信側は自動で展開します。</li>
         <li><b>ファイル:</b>「ファイルを選択」で選ぶと、テキストの代わりにそのファイルを送ります(名前・大きさ・パケット数・目安の時間を表示。× で選択を解除するとテキストに戻ります)。
           受信したファイルは開かず、ログにファイル名・大きさ・「ダウンロード」リンクを出します。保存するときはリンクを押します。</li>
         <li><b>変調モード「自動」:</b>相手が知らせてきた受信 SNR と欠けたパケットの数で、堅牢・標準・高速を送信中に切り替えます。</li>
@@ -314,6 +315,9 @@
         応答がなければ確認要求を送り直し(5回まで)、自動モードでは相手が測った実効SNR(サブキャリアごとの SNR を伝送容量で平均した値)が 7dB 以上で標準、11dB 以上で高速を選び、読めなかったパケットが多ければ1段下げます。</p>
       <p class="small">メッセージの中身: テキストは UTF-8 のまま。ファイルは 0xFF + 名前の長さ(1バイト)+ 名前(UTF-8、255 バイトまで)+ データ。
         0xFF は UTF-8 に現れないバイトなので、先頭の1バイトで見分けます。片方向・双方向のどちらでも送れます。</p>
+      <p class="small">圧縮: テキストもファイルも、送る前に deflate-raw で圧縮し、小さくなるときだけ 0xFE + 圧縮データにして送ります
+        (短文や、画像・zip のように圧縮済みのデータは縮まないので、そのまま送ります)。受信側は自動で展開します。
+        日本語の文は 1KB 程度で約6割、CSV や英文では約2割の大きさになります。送れる大きさの上限は圧縮前で約15MBです。</p>
     </section>
   </div>
 </main>
@@ -1501,7 +1505,8 @@ const Modem = (() => {
   }
 
   /* ---------------- メッセージの中身(テキスト / ファイル) ----------------
-     パケット(ver 1)と双方向(ver 2)で運ぶメッセージ(CRC-32 で守られるバイト列)の中身は次のどちらか。
+     パケット(ver 1)と双方向(ver 2)で運ぶメッセージ(CRC-32 で守られるバイト列)は、次の「中身」そのものか、
+     それを圧縮したもの(下の「圧縮」)。中身は次のどちらか。
        テキスト … UTF-8 のバイト列そのもの
        ファイル … 0xFF + 名前の長さ(1) + 名前(UTF-8、0〜255 バイト)+ データ(0 バイト以上)
      0xFF は UTF-8 には現れないバイトなので、先頭の1バイトで見分けられる(テキストの形は以前のまま)。
@@ -1537,6 +1542,57 @@ const Modem = (() => {
     if (n < 0 || 2 + n > b.length) return { kind: 'error', reason: 'ファイルの形式が不正' };
     return { kind: 'file', name: new TextDecoder().decode(b.subarray(2, 2 + n)), data: b.subarray(2 + n) };
   }
+  /* ---------------- 圧縮 ----------------
+     送るメッセージは、上の「中身」(テキストかファイル)そのものか、それを圧縮したもの。
+       圧縮 … 0xFE + deflate-raw(中身)
+     0xFE も UTF-8 に現れないバイト。中身を deflate-raw(CompressionStream)で圧縮し、小さくなるときだけ圧縮したほうを送る
+     (短文や、画像・zip のように圧縮済みのデータは縮まないので、そのまま送る)。deflate-raw はヘッダもチェックサムも
+     付かない形式で、誤りはメッセージ全体の CRC-32 で検出する。
+     受信側は展開した大きさが MAX_CONTENT を超えたら打ち切る(小さなデータが巨大に膨らむ「圧縮爆弾」でタブが落ちないように)。
+     圧縮の有無にかかわらず、送れる中身の大きさの上限は以前と同じ(片方向 MAX_MSG、双方向 L2_MAX_MSG)。 */
+  const ZIP_MARK = 0xfe;
+  const MAX_CONTENT = MAX_MSG;               // 展開した中身の上限(送れる中身の最大。片方向のほうが少し大きい)
+  const ZIP_FMT = 'deflate-raw';
+  /** バイト列を変換ストリームに通す。limit を超えたら読むのをやめて Error('limit') */
+  async function transform(bytes, ts, limit = Infinity) {
+    const reader = new Blob([bytes]).stream().pipeThrough(ts).getReader(), chunks = [];
+    let n = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      n += value.length;
+      if (n > limit) { reader.cancel().catch(() => {}); throw new Error('limit'); }
+      chunks.push(value);
+    }
+    const out = new Uint8Array(n);
+    n = 0;
+    for (const c of chunks) { out.set(c, n); n += c.length; }
+    return out;
+  }
+  /** 中身 → 送るメッセージ。圧縮して小さくなるときだけ 0xFE + 圧縮データにする。
+      圧縮できない環境(deflate-raw に対応していない Chrome 102 以前など)では、圧縮せずに送る */
+  async function packMessage(content) {
+    let z;
+    try { z = await transform(content, new CompressionStream(ZIP_FMT)); } catch (e) { return content; }
+    if (1 + z.length >= content.length) return content;
+    const out = new Uint8Array(1 + z.length);
+    out[0] = ZIP_MARK; out.set(z, 1);
+    return out;
+  }
+  /** 受け取ったメッセージ → { content: 中身, packed: 圧縮されていたときのメッセージの長さ(なければ 0) } / { error } */
+  async function unpackMessage(msg) {
+    if (msg[0] !== ZIP_MARK) return { content: msg, packed: 0 };
+    let content;
+    try {
+      content = await transform(msg.subarray(1), new DecompressionStream(ZIP_FMT), MAX_CONTENT);
+    } catch (e) {
+      return { error: e.message === 'limit' ? `展開すると大きすぎる(${MAX_CONTENT} バイト超)` : '圧縮データが不正' };
+    }
+    // 空の中身は送れない。二重の圧縮も作らないので、展開を繰り返さずに誤りとする
+    if (!content.length || content[0] === ZIP_MARK) return { error: '圧縮データが不正' };
+    return { content, packed: msg.length };
+  }
+
   /** 受け取ったファイル名を、表示と保存に使える形にする。制御文字、文字の向きを変える制御文字(拡張子の偽装に使われる)、
       パスの区切りと Windows で使えない記号を _ に変え、両端の空白とドットを除く */
   function safeFileName(name) {
@@ -1552,6 +1608,7 @@ const Modem = (() => {
     buildFrame, frameSamples, packetize, parsePacket, messagePackets, messageSamples,
     l2Chunks, l2Encode, l2Parse, snrMode, linkSamples,
     FILE_MARK, FILE_NAME_MAX, encodeFile, decodeContent, safeFileName,
+    ZIP_MARK, MAX_CONTENT, packMessage, unpackMessage,
     Receiver, Link, crc8, crc16, crc32, effSnr,
     scFreq: (prof, j) => (PROFILES[prof].K0 + j) * PROFILES[prof].DF,
   };
@@ -1618,7 +1675,8 @@ const S = {
   ctx: null, ready: null, txOut: null, rxIn: null, analyser: null, sink: null, cap: null, capKind: '',
   mic: null, micSrc: null, listening: false, loopConnected: false,
   sending: null, txGuard: { from: -1, to: -1 }, dtx: null, linkPlayer: null, preparing: false,
-  txFile: null,                                   // 送るファイル(File)。選んでいる間はテキストの代わりに送る。中身は送信時に読む
+  txFile: null,                                   // 送るファイル(File)。選んでいる間はテキストの代わりに送る
+  txPrep: null, prepSrc: null, prepTok: 0, prepTimer: 0,   // 送る準備(圧縮したメッセージ)。ensurePrep()
   spec: null, noiseFloor: 0, level: 0, rhoDisp: 0, quality: null, rxInfo: '', rxMsg: null,
 };
 
@@ -1748,30 +1806,69 @@ function stopPlayer(p) {
  *            linkTransmit() で鳴らし、欠けたパケットの再送とモードの切り替えを行う(形式 v2)
  *  送るのはテキスト(UTF-8)か、選んだファイル(Modem.encodeFile)。どちらも同じメッセージとして運ぶ
  * ========================================================================== */
-/** 送るもの: msg = メッセージのバイト列、view() = ログに出す内容(文字列か要素) */
-async function txContent() {
-  const f = S.txFile;
-  if (!f) { const text = els.txText.value; return { msg: new TextEncoder().encode(text), view: () => text }; }
-  const data = new Uint8Array(await f.arrayBuffer());
-  return { msg: Modem.encodeFile(f.name, data), view: () => fileView(f.name, data.length) };
+/* 送る準備: 送るもの(テキストか選んだファイル)を中身にし、縮むなら圧縮したメッセージを作っておく(S.txPrep)。
+   送る前に圧縮後の大きさ(パケット数・目安の時間)を見せるため、テキストは入力が止まってから、ファイルは選んだときに作る。
+   送るものが変わったら作り直し、「送信」ではできているものを使う */
+const txSource = () => S.txFile || els.txText.value;
+/** 中身(圧縮前)のバイト数。ファイルは読まずに、名前と大きさから求める。
+    表示の更新のたびに呼ぶので、同じ送るものなら前の結果を使う(長い文の UTF-8 変換を繰り返さない) */
+let sizeMemo = { src: null, n: 0 };
+function contentSize(src) {
+  if (sizeMemo.src !== src) sizeMemo = { src, n: typeof src === 'string' ? new TextEncoder().encode(src).length
+    : Modem.encodeFile(src.name, new Uint8Array(0)).length + src.size };
+  return sizeMemo.n;
 }
-/** 送るメッセージのバイト数(送信の前の表示用。ファイルは中身を読まずに、名前と大きさから求める) */
-const txBytes = () => (S.txFile ? Modem.encodeFile(S.txFile.name, new Uint8Array(0)).length + S.txFile.size
-  : new TextEncoder().encode(els.txText.value).length);
+const contentMax = () => (cfg.duplex ? Modem.L2_MAX_MSG : Modem.MAX_MSG);
+/** src → { src, content: 中身, msg: 送るメッセージ, view(): ログに出す内容(文字列か要素) } */
+async function buildTx(src) {
+  let content, view;
+  if (typeof src === 'string') { content = new TextEncoder().encode(src); view = () => src; }
+  else {
+    const data = new Uint8Array(await src.arrayBuffer());
+    content = Modem.encodeFile(src.name, data);
+    view = () => fileView(src.name, data.length);
+  }
+  return { src, content, msg: content.length ? await Modem.packMessage(content) : content, view };
+}
+const prepFor = src => (S.txPrep && S.txPrep.src === src ? S.txPrep : null);
+/** 今の送るものの準備を始める(準備済み・準備中・上限超えなら何もしない) */
+function ensurePrep() {
+  const src = txSource();
+  if (prepFor(src) || S.prepSrc === src) return;
+  const size = contentSize(src);
+  clearTimeout(S.prepTimer);
+  S.prepSrc = null;
+  if (size < 1 || size > Modem.MAX_MSG) return;    // 送れない大きさのファイルは読まない
+  S.prepSrc = src;
+  const tok = ++S.prepTok;
+  S.prepTimer = setTimeout(async () => {
+    try {
+      const p = await buildTx(src);
+      if (tok === S.prepTok) S.txPrep = p;
+    } catch (e) {                                   // 選んだ後にファイルが消された など
+      if (tok === S.prepTok && src === S.txFile) { txReadError(src, e); setTxFile(null); }
+    } finally {
+      if (tok === S.prepTok) { S.prepSrc = null; updateSendUi(); }
+    }
+  }, typeof src === 'string' ? 250 : 0);
+}
+const txReadError = (f, e) => log('txerr', 'ファイルを読めませんでした', `${f.name}・${e.name || ''} ${e.message || e}`);
+/** 圧縮の説明(ログ用)。圧縮していなければ空 */
+const zipText = p => (p.msg !== p.content ? `圧縮 ${p.content.length} → ${p.msg.length} バイト(${Math.round(p.msg.length / p.content.length * 100)}%)/ ` : '');
 async function sendMessage() {
   if (S.sending || S.dtx) { abortSend(); return; }
-  if (S.preparing) return;                         // ファイルの読み込み・オーディオの準備中に押し直されたとき
+  if (S.preparing) return;                         // 圧縮・オーディオの準備中に押し直されたとき
   S.preparing = true;
   try { await startSend(); } finally { S.preparing = false; }
 }
 async function startSend() {
-  let c;
-  try { c = await txContent(); } catch (e) {        // 選んだ後にファイルが消された・変更された など
-    log('txerr', 'ファイルを読めませんでした', `${S.txFile ? S.txFile.name : ''}・${e.name || ''} ${e.message || e}`);
-    return;
+  const src = txSource(), size = contentSize(src);
+  if (size < 1 || size > contentMax()) return;
+  let c = prepFor(src);
+  if (!c) {                                         // まだ準備できていない(入力の直後に送った など)
+    try { c = S.txPrep = await buildTx(src); } catch (e) { txReadError(src, e); setTxFile(null); return; }
   }
   const msg = c.msg;
-  if (msg.length < 1 || msg.length > (cfg.duplex ? Modem.L2_MAX_MSG : Modem.MAX_MSG)) return;
   if (cfg.duplex) { await sendDuplex(c); return; }
   const ctx = await ensureAudio();
   const mi = oneWayMode(), mode = Modem.MODES[mi], prof = Modem.PROFILES[cfg.prof];
@@ -1789,15 +1886,16 @@ async function startSend() {
   });
   updateSendUi();
   const dur = total / sr;
-  log('tx', c.view(), `片方向・${prof.name}・${mode.name}(${mode.mod} r=${mode.rate})/ ${msg.length} バイト / ` +
+  log('tx', c.view(), `片方向・${prof.name}・${mode.name}(${mode.mod} r=${mode.rate})/ ${zipText(c)}${msg.length} バイト / ` +
     `${pkts.length} パケット(ID ${hex4(id)})/ ${dur.toFixed(2)} 秒 / 実効 ${Math.round(msg.length * 8 / dur)} bps`);
 }
 /** 双方向: 応答を聞くためにマイクを開いてから、Link の順番待ちに入れる */
-async function sendDuplex({ msg, view }) {
+async function sendDuplex(c) {
+  const { msg, view } = c;
   if (!S.listening) await startListening();
   if (!S.listening) { log('txerr', '送信できません', '双方向では相手の応答を聞くためにマイクが必要です'); return; }
   const id = link.send(msg, { mode: cfg.mode, prof: cfg.prof });
-  S.dtx = { id, view, len: msg.length, total: Math.ceil((msg.length + 4) / Modem.L2_DATA), acked: 0, state: '送信待ち(通信路が空くのを待っています)', mode: null, t0: performance.now() };
+  S.dtx = { id, view, zip: zipText(c), len: msg.length, total: Math.ceil((msg.length + 4) / Modem.L2_DATA), acked: 0, state: '送信待ち(通信路が空くのを待っています)', mode: null, t0: performance.now() };
   updateSendUi();
 }
 const ABORTED = '送信を中止した';
@@ -1946,17 +2044,7 @@ function onMessageEvent(ev) {
         flashRx('受信エラー', 'error');
         break;
       }
-      const c = Modem.decodeContent(ev.bytes), check = `${ev.ver === 0 ? 'CRC-16 OK(旧形式 v0)' : 'CRC-32 OK'}・${meta}`;
-      if (c.kind === 'text') {
-        log('rx', c.text, check);
-        flashRx('受信完了', 'data');
-      } else if (c.kind === 'file') {
-        receiveFile(c, check);
-        flashRx('ファイルを受信', 'data');
-      } else {
-        log('err', '受信エラー', `${c.reason}・${meta}`);
-        flashRx('受信エラー', 'error');
-      }
+      showMessage(ev, meta);                         // 圧縮されていれば展開してから表示する(非同期)
       break;
     }
     case 'incomplete': {                            // パケットの欠落でメッセージを組み立てられなかった
@@ -1996,7 +2084,7 @@ function onLinkEvent(ev) {
       d.mode = ev.mode;
       d.state = '送信開始';
       log('tx', d.view(), `双方向・${Modem.PROFILES[ev.prof].name}・${ev.auto ? `自動(${MN(ev.mode)}から)` : MN(ev.mode)}/ ` +
-        `${ev.len} バイト / ${ev.total} パケット(ID ${hex4(ev.id)})`);
+        `${d.zip}${ev.len} バイト / ${ev.total} パケット(ID ${hex4(ev.id)})`);
       break;
     case 'turn': {                                  // 自分の番で送ったもの
       if (ev.status) {
@@ -2036,6 +2124,27 @@ function onLinkEvent(ev) {
         (/応答/.test(ev.reason) ? '(相手が「受信開始」しているか、通信方式が双方向か確かめてください)' : ''));
       updateSendUi();
       break;
+  }
+}
+/** CRC が合ったメッセージを表示する。圧縮されていれば展開し、中身がテキストなら文字を、ファイルならダウンロードリンクを出す */
+async function showMessage(ev, meta) {
+  const u = await Modem.unpackMessage(ev.bytes);
+  if (u.error) {
+    log('err', '受信エラー', `${u.error}・${meta}`);
+    flashRx('受信エラー', 'error');
+    return;
+  }
+  const c = Modem.decodeContent(u.content);
+  const check = `${ev.ver === 0 ? 'CRC-16 OK(旧形式 v0)' : 'CRC-32 OK'}・${u.packed ? `圧縮を展開 ${u.packed} → ${u.content.length} バイト・` : ''}${meta}`;
+  if (c.kind === 'text') {
+    log('rx', c.text, check);
+    flashRx('受信完了', 'data');
+  } else if (c.kind === 'file') {
+    receiveFile(c, check);
+    flashRx('ファイルを受信', 'data');
+  } else {
+    log('err', '受信エラー', `${c.reason}・${meta}`);
+    flashRx('受信エラー', 'error');
   }
 }
 /** フレーム受信中の表示。複数パケットのメッセージなら、バーはメッセージ全体の進み具合にする */
@@ -2337,10 +2446,13 @@ function drawQuality() {
 
 /** 送信UI */
 function updateSendUi() {
-  const bytes = txBytes();
-  const max = cfg.duplex ? Modem.L2_MAX_MSG : Modem.MAX_MSG;
-  const ok = bytes >= 1 && bytes <= max;
-  let text = `${bytes} バイト${S.txFile ? '(ファイル名を含む)' : ''}`;
+  const src = txSource(), raw = contentSize(src), max = contentMax();   // 上限は圧縮前の大きさで判断する
+  const ok = raw >= 1 && raw <= max;
+  ensurePrep();
+  const p = prepFor(src), bytes = p ? p.msg.length : raw;          // 送るバイト数(圧縮を計算中は圧縮前で見積もる)
+  const notes = [S.txFile && 'ファイル名を含む', ok && !p && '圧縮を計算中…', ok && p && p.msg === p.content && '圧縮しても縮まない'].filter(Boolean);
+  let text = `${raw} バイト${notes.length ? `(${notes.join('・')})` : ''}`;
+  if (ok && p && p.msg !== p.content) text += ` → 圧縮 ${bytes} バイト(${Math.round(bytes / raw * 100)}%)`;
   if (ok && cfg.duplex) {                           // 双方向: 受信確認のやりとりを含めた目安(欠落なし)
     const m = cfg.mode === 'auto' ? link.initialMode(cfg.prof) : cfg.mode, dur = Modem.linkSamples(bytes, m, cfg.prof) / Modem.FS;
     text += `・${Math.ceil((bytes + 4) / Modem.L2_DATA)} パケット・目安 ${fmtDur(dur)}(${Modem.MODES[m].name}${cfg.mode === 'auto' ? '・自動' : ''}・確認込み)`;
@@ -2348,11 +2460,11 @@ function updateSendUi() {
     const dur = Modem.messageSamples(bytes, oneWayMode(), cfg.prof) / Modem.FS;
     text += `・${Modem.messagePackets(bytes)} パケット・${fmtDur(dur)}・実効 ${Math.round(bytes * 8 / dur)} bps` + (cfg.mode === 'auto' ? '(片方向では自動は標準)' : '');
   }
-  if (bytes > max) text += `(上限 ${max} バイトを超えています)`;
+  if (raw > max) text += `(上限 ${max} バイトを超えています)`;
   els.txInfo.innerHTML = '';
   const span = document.createElement('span');
   span.textContent = text;
-  if (bytes > max) span.className = 'over';
+  if (raw > max) span.className = 'over';
   els.txInfo.append(span);
   if (S.sending || S.dtx) {
     els.sendBtn.textContent = '送信中止'; els.sendBtn.classList.add('danger'); els.sendBtn.disabled = false;
